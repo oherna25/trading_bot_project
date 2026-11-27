@@ -8,6 +8,7 @@ from typing import Any
 
 from bot.journal import Journal
 from bot.shapes import (
+    BandPaperRun,
     BandPlan,
     Bar,
     ChainSnapshot,
@@ -35,6 +36,7 @@ PAPER_ACCOUNTS_FILE = "paper_accounts.json"
 DEPLOYMENTS_FILE = "deployments.json"
 HISTORY_FILE = "history.json"
 BAND_PLAN_FILE = "band_plan.json"
+BAND_RUN_FILE = "band_run.json"
 
 
 def _freeze(value: Any) -> Any:
@@ -422,6 +424,16 @@ def save_bundle(
         os.path.join(store_dir, BAND_PLAN_FILE),
         _freeze_band_plan(plan) if plan is not None else None,
     )
+    run = store.read_band_run()
+    _write_json(
+        os.path.join(store_dir, BAND_RUN_FILE),
+        None if run is None else {
+            "plan": _freeze_band_plan(run.plan),
+            "started_day": run.started_day,
+            "last_day": run.last_day,
+            "checked_day": run.checked_day,
+        },
+    )
     return bundle_mtimes(store_dir)
 
 
@@ -507,13 +519,27 @@ def load_bundle(store_dir: str) -> tuple[SnapshotStore, Journal]:
         raw_plan = _read_json(band_path)
         if isinstance(raw_plan, dict):
             store.save_band_plan(_thaw_band_plan(raw_plan))
+    run_path = os.path.join(store_dir, BAND_RUN_FILE)
+    if os.path.exists(run_path):
+        raw_run = _read_json(run_path)
+        if isinstance(raw_run, dict) and isinstance(raw_run.get("plan"), dict):
+            last = raw_run.get("last_day")
+            checked = raw_run.get("checked_day")
+            store.save_band_run(
+                BandPaperRun(
+                    _thaw_band_plan(raw_run["plan"]),
+                    str(raw_run["started_day"]),
+                    None if last is None else str(last),
+                    None if checked is None else str(checked),
+                )
+            )
     return store, journal
 
 
 BUNDLE_FILES = (
     SNAPSHOTS_FILE, BARS_FILE, JOURNAL_FILE, PROFILE_FILE, IV_FILE, HOLDINGS_FILE,
     SETTINGS_FILE, EARNINGS_FILE, ALERT_RULES_FILE, PAPER_ACCOUNTS_FILE, DEPLOYMENTS_FILE,
-    HISTORY_FILE, BAND_PLAN_FILE,
+    HISTORY_FILE, BAND_PLAN_FILE, BAND_RUN_FILE,
 )
 
 

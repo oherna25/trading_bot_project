@@ -84,6 +84,17 @@ class BandBacktest:
     buy_level: float
     trim_level: float
     trend_trim_level: float
+    positions: tuple[float, ...] = ()
+    cash_by_day: tuple[float, ...] = ()
+    actions: tuple[BandAction, ...] = ()
+
+
+@dataclass(frozen=True)
+class BandPaperRun:
+    plan: BandPlan
+    started_day: str
+    last_day: Optional[str] = None
+    checked_day: Optional[str] = None
 
 
 @dataclass(frozen=True)

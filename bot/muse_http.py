@@ -340,10 +340,13 @@ def openapi_spec() -> dict:
                     "responses": {"200": {"description": "Band strategy page"}},
                 },
                 "post": {
-                    "summary": "Fetch daily history, run the band backtest, and save the plan",
+                    "summary": (
+                        "Fetch daily history, run the band backtest, and save the plan. "
+                        "paper=start or paper=stop starts or stops the daily paper run of the saved plan"
+                    ),
                     "requestBody": {"required": True},
                     "responses": {
-                        "200": {"description": "Backtest saved"},
+                        "200": {"description": "Backtest saved, or paper run started or stopped"},
                         "400": {"description": "Invalid field or feed failure"},
                     },
                 },
@@ -1035,14 +1038,24 @@ def route_http(
         return HttpResponse.html(200, band_html(store, now))
     if method == "POST" and clean == "/band":
         from bot.bandpage import band_html, parse_band_form, run_band
+        from bot.bandrun import start_band_run, stop_band_run
 
         if not isinstance(payload, dict):
             return _fail(400, "band must be an object or a form post")
+        paper = str(payload.get("paper", "") or "").strip()
         try:
-            run_band(parse_band_form(payload), store, journal, now)
+            if paper == "start":
+                start_band_run(store, journal, now)
+            elif paper == "stop":
+                stop_band_run(store, journal, now)
+            elif paper:
+                raise ValueError("paper must be start or stop")
+            else:
+                run_band(parse_band_form(payload), store, journal, now)
         except (ValueError, FeedUnavailableError) as exc:
             if isinstance(payload, FormData):
-                return HttpResponse.html(400, band_html(store, now, error=str(exc), fields=payload))
+                # A start or stop post carries no backtest fields, so the saved plan fills the form.
+                return HttpResponse.html(400, band_html(store, now, error=str(exc), fields=None if paper else payload))
             return _fail(400, str(exc))
         if isinstance(payload, FormData):
             return HttpResponse.redirect("/band")

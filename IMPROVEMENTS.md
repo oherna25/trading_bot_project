@@ -4,9 +4,17 @@ This file records the October 2026 logic and speed pass.
 It also lists what was deliberately left alone and what to build next.
 Every shipped item below has a regression test in the suite.
 
+## Band paper run (2026-11-27)
+
+* `bot/bandrun.py` follows the saved band rules forward as a simulated account. `start_band_run` snapshots the plan and records the start day; `run_band_paper` runs inside `run_session_core` beside `run_deployments`. It fetches history once per closed weekday, replays `backtest` over bars dated after the start day, and journals each new bar exactly once (`band_paper_opened`, `band_paper_fill`, `band_paper_decision`, `band_paper_failed`).
+* Only `BandPaperRun(plan, started_day, last_day, checked_day)` persists (`band_run.json`). No share count is saved, because Yahoo rescales adjusted prices after splits and dividends. `backtest` now accepts a single bar and returns per-day `positions`, `cash_by_day`, and `actions`.
+* It is not routed through `review_intent` or `submit_paper`: no intent is built, and there is no venue or live path. `merge_from` only takes progress on the same run, so a run stopped during a session stays stopped.
+* `/band` gains start and stop buttons (`POST /band` with `paper=start` or `paper=stop`) and a status block. Covered by `tests/test_bandrun.py`.
+* Not built: the quarterly sweep from the source post, a chat tool for start and stop, and a holiday calendar.
+
 ## Dollar band backtest (2026-11-27)
 
-* `bot/band.py` is a pure engine for a fixed-dollar-target rule: add at the lower band, sell back to the target at the upper band (wider while a trend symbol is in an uptrend), decide at the close, size the order at the next open and bring the position back to the target from either side, spend only cash on hand. `bot/bandpage.py` fetches the history, runs it, and renders `/band`. Research only: no order path, venue, or scheduled run touches it.
+* `bot/band.py` is a pure engine for a fixed-dollar-target rule: add at the lower band, sell back to the target at the upper band (wider while a trend symbol is in an uptrend), decide at the close, size the order at the next open and bring the position back to the target from either side, spend only cash on hand. `bot/bandpage.py` fetches the history, runs it, and renders `/band`. Research only: no order path or venue touches it.
 * Long daily history lives in its own `SnapshotStore` map (`save_history`, `read_history`), so the 500-bar cap and `prune` never trim it, and `restore` and `merge_from` carry it. The saved `BandPlan` rides along. The bundle gains `history.json` and `band_plan.json`; older bundles load without them. `ingest_history` pulls ten years of Yahoo daily bars (`6y` is not a range Yahoo documents), skips rows with a missing open or close, scales open, high, low, and close by adjclose over close (splits and dividends), drops a bar for a session still in progress, and journals `history_ingested`.
 * `GET /band` only reads the store. `POST /band` validates at the boundary (`parse_band_form`), fetches, saves the plan, journals `band_backtest`, and redirects. A bad field or feed failure returns 400 and leaves the saved plan alone. The `band_backtest` tool and `/band SYMBOL TARGET CASH [TREND]` run the same path.
 * Covered by `tests/test_bandpage.py`, plus history and plan cases in `tests/test_store.py` and `tests/test_persist.py`. The registry enumeration tests in `tests/test_muse.py` and `tests/test_slash.py` now list `band_backtest` and `band`.

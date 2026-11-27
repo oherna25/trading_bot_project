@@ -83,8 +83,8 @@ def backtest(
     bars: Sequence[Bar], plan: BandPlan, trend_bars: Optional[Sequence[Bar]] = None
 ) -> BandBacktest:
     series = _daily(bars)
-    if len(series) < 2:
-        raise ValueError("a band backtest needs at least 2 daily bars")
+    if not series:
+        raise ValueError("a band backtest needs at least 1 daily bar")
     if plan.target <= 0:
         raise ValueError("target must be positive")
     if plan.cash < 0:
@@ -113,6 +113,9 @@ def backtest(
     state = BandState(shares0, plan.cash)
     days: list[str] = []
     equity: list[float] = []
+    positions: list[float] = []
+    cash_by_day: list[float] = []
+    actions: list[BandAction] = []
     trades: list[BandTrade] = []
     for i, bar in enumerate(series):
         day = _day(bar)
@@ -125,6 +128,10 @@ def backtest(
                 trades.append(trade)
         days.append(day)
         equity.append(state.cash + state.shares * bar.close)
+        positions.append(state.shares * bar.close)
+        cash_by_day.append(state.cash)
+        assert state.pending is not None
+        actions.append(state.pending)
 
     hold = tuple(shares0 * b.close + plan.cash for b in series)
     invested_shares = (plan.target + plan.cash) / open0
@@ -158,6 +165,9 @@ def backtest(
         buy_level=buy_level,
         trim_level=trim_level,
         trend_trim_level=trend_trim_level,
+        positions=tuple(positions),
+        cash_by_day=tuple(cash_by_day),
+        actions=tuple(actions),
     )
 
 

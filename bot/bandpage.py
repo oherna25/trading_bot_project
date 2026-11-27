@@ -11,10 +11,11 @@ from datetime import date, datetime
 from typing import Any, Callable, Mapping, Optional
 
 from bot import feeds
-from bot.band import backtest, decide, strong_trend
+from bot.band import backtest, decide, levels, strong_trend
+from bot.bandrun import LEDGER_NOTE, band_run_result
 from bot.feeds import FeedContext, ingest_history, validate_symbol
 from bot.journal import Journal
-from bot.shapes import BandAction, BandBacktest, BandPlan, Bar
+from bot.shapes import BandAction, BandBacktest, BandPaperRun, BandPlan, Bar
 from bot.store import SnapshotStore
 
 BAND_FIELDS = (
@@ -422,6 +423,94 @@ def _result_html(plan: BandPlan, result: BandBacktest, action: Optional[BandActi
     return rules + now_block + tiles + compare + chart + trades + caveats
 
 
+def _paper_button(mode: str, label: str, solid: bool) -> str:
+    css = ' class="solid"' if solid else ""
+    return (
+        '<form class="block" method="post" action="/band">'
+        f'<input type="hidden" name="paper" value="{mode}">'
+        f'<button{css} type="submit">{html.escape(label)}</button></form>'
+    )
+
+
+def _paper_rule_words(action: BandAction, plan: BandPlan) -> str:
+    if action.kind == "buy":
+        return f"add back up to {_usd(plan.target)} at the next open, with cash on hand only"
+    if action.kind == "trim":
+        return f"sell back down to {_usd(plan.target)} at the next open"
+    return "hold"
+
+
+def _paper_html(plan: Optional[BandPlan], run: Optional[BandPaperRun], store: SnapshotStore) -> str:
+    head = "<h2>Daily paper run</h2>"
+    if run is None:
+        if plan is None:
+            return head + "<p class=\"sub\">Run a backtest first. Then you can paper trade its rules day by day.</p>"
+        return (
+            head
+            + f"<p class=\"sub\">Start a simulated account that follows the saved {html.escape(plan.symbol)} "
+            "rules forward. Each session reads the new daily close, applies the rule, and journals "
+            "the decision and any fill. The first position opens at the first open after today. "
+            "Sessions are not on by default. Set a session schedule for after 16:00 Eastern on weekdays, "
+            "or run a session by hand. "
+            f"{LEDGER_NOTE.replace('was', 'is ever')}</p>"
+            + _paper_button("start", "start the daily paper run", True)
+        )
+    rp = run.plan
+    buy_level, trim_level, trend_trim_level = levels(rp)
+    rules = (
+        f"Following {html.escape(rp.symbol)}: keep {_usd(rp.target)}, {_usd(rp.cash)} starting cash, "
+        f"add at or below {_usd(buy_level)}, trim at or above {_usd(trim_level)}"
+        + (
+            f", or {_usd(trend_trim_level)} while {html.escape(rp.trend_symbol)} is in an uptrend"
+            if rp.trend_symbol else ""
+        )
+        + f". Started {html.escape(run.started_day)}. These rules stay fixed when you run a new backtest."
+    )
+    body = head + f'<p class="sub">{rules}</p>'
+    result = band_run_result(run, store)
+    if result is None or run.last_day is None:
+        body += (
+            f"<p>Waiting for the first daily close after {html.escape(run.started_day)}. "
+            "The next session after that close opens the position. Sessions run on the session schedule "
+            "or when you run one by hand.</p>"
+        )
+        return body + _paper_button("stop", "stop the paper run", False)
+    shown = [i for i, day in enumerate(result.days) if day <= run.last_day]
+    i = shown[-1]
+    body += (
+        '<div class="stats">'
+        + _tile(_usd(result.equity[i]), "account value")
+        + _tile(_usd(result.positions[i]), "position")
+        + _tile(_usd(result.cash_by_day[i]), "cash")
+        + _tile(_usd(result.equity[i] - rp.target - rp.cash), "change since start")
+        + _tile(str(len(shown)), "days run")
+        + _tile(result.days[i], "last close read")
+        + "</div>"
+        f"<p>Rule at the last close: {html.escape(_paper_rule_words(result.actions[i], rp))}.</p>"
+    )
+    trades = [t for t in result.trades if t.day <= run.last_day]
+    if trades:
+        body += (
+            "<table><thead><tr><th>Day</th><th>Action</th><th>Dollars</th><th>Price</th>"
+            "<th>Cash short</th></tr></thead><tbody>"
+            + "".join(
+                f"<tr><td>{html.escape(t.day)}</td><td>{html.escape(t.kind)}</td>"
+                f"<td>{html.escape(_usd(t.dollars))}</td><td>{t.price:,.2f}</td>"
+                f"<td>{'yes' if t.cash_short else 'no'}</td></tr>"
+                for t in reversed(trades[-TRADES_SHOWN:])
+            )
+            + "</tbody></table>"
+        )
+    else:
+        body += '<p class="sub">No fills yet.</p>'
+    body += (
+        f'<p class="sub">{LEDGER_NOTE.replace("No order was", "No order is ever")} Figures are rebuilt from adjusted '
+        "prices each session, so a split or dividend can shift past figures slightly. The journal keeps "
+        "what was recorded on the day.</p>"
+    )
+    return body + _paper_button("stop", "stop the paper run", False)
+
+
 def band_html(
     store: SnapshotStore,
     now: datetime,
@@ -446,6 +535,7 @@ def band_html(
             )
         else:
             body += _result_html(plan, result, band_signal(plan, store))
+    body += _paper_html(plan, store.read_band_run(), store)
     settings = store.read_settings()
     return page(
         "band strategy", "band strategy, a historical simulation", sub, body,

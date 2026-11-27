@@ -254,7 +254,7 @@ def test_unsorted_and_duplicate_bars_are_normalised() -> None:
 
 def test_rejects_bad_input() -> None:
     with pytest.raises(ValueError):
-        backtest(flat_bars([100.0]), PLAN)
+        backtest([], PLAN)
     with pytest.raises(ValueError):
         backtest(flat_bars([100.0, 101.0]), BandPlan("SPY", 0.0, 100.0))
     with pytest.raises(ValueError):
@@ -262,3 +262,18 @@ def test_rejects_bad_input() -> None:
     with pytest.raises(ValueError):
         backtest(flat_bars([100.0, 101.0]), BandPlan("SPY", 5000.0, -1.0))
     assert backtest(flat_bars([100.0, 101.0]), BandPlan("SPY", 5000.0, 0.0)).final_cash == 0.0
+
+
+def test_a_single_bar_opens_the_position_and_records_the_decision() -> None:
+    result = backtest(flat_bars([100.0]), PLAN)
+    assert result.days == result.days[:1] and not result.trades
+    assert result.positions == (pytest.approx(PLAN.target),)
+    assert result.cash_by_day == (PLAN.cash,)
+    assert [a.kind for a in result.actions] == ["hold"]
+
+
+def test_per_day_series_line_up_with_equity() -> None:
+    result = backtest(flat_bars([100.0, 80.0, 80.0, 130.0, 130.0]), PLAN)
+    assert len(result.actions) == len(result.positions) == len(result.cash_by_day) == len(result.days)
+    for value, position, cash in zip(result.equity, result.positions, result.cash_by_day):
+        assert value == pytest.approx(position + cash)

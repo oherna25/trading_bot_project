@@ -59,6 +59,7 @@ market APIs -> feeds -> store -> exposure -> research -> risk -> paper venue
 | Muse libs | `bot/muse_tools.py`, `muse_chat.py`, `muse_session.py`, `muse_http.py` | Tool handlers, chat routing, sessions, HTTP routes |
 | Ideas/cards | `bot/ideas.py`, `bot/tradecards.py`, `bot/wheel.py` | `rank_ideas`, `query_trade_cards`, `screen_premium` |
 | Dollar band | `bot/band.py`, `bot/bandpage.py` | `decide`, `step`, `backtest` (pure fixed-dollar-target buy/trim/hold engine; decisions at a close fill at the next open); `run_band` (fetch long history, journal), `band_result` (store-only read), `/band` page, `band_backtest` tool, `/band` slash |
+| Band paper run | `bot/bandrun.py` | `start_band_run`, `stop_band_run`, `run_band_paper` (runs inside every scheduled session; replays stored history from the start day and journals each new daily bar once; a simulated ledger with no intent, venue, or live path) |
 | Deployments | `bot/deployments.py`, `bot/optionbook.py`, `bot/capital.py` | `STRATEGY_REGISTRY`, `create_deployment`, `run_deployments` (scheduled premium selling with lifecycle, capital ledger, feedback) |
 | Replay | `bot/replay.py` | `replay_week`, `paper_evidence_from_journal` |
 | Persist/job | `bot/persist.py`, `bot/schedule.py` | `save_bundle`, `load_bundle`, `run_scheduled_session` |
@@ -110,7 +111,7 @@ all state in the `/data` volume, health on `/healthz`.
 
 - Mirror module names: `tests/test_<module>.py`.
 - Focused run: `.venv/bin/python -m pytest tests/test_risk.py -q`.
-- Full suite is about 1070 tests in about 10 seconds.
+- Full suite is about 1110 tests in about 10 seconds.
 
 ## Docs map
 
