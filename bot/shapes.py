@@ -20,6 +20,73 @@ class Bar:
 
 
 @dataclass(frozen=True)
+class BandPlan:
+    symbol: str
+    target: float
+    cash: float
+    trend_symbol: Optional[str] = None
+    band_pct: float = 0.10
+    trend_band_pct: float = 0.50
+    fast: int = 20
+    slow: int = 100
+    cost_bps: float = 10.0
+    start: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class BandAction:
+    kind: str
+    trigger: float
+    strong_trend: bool
+
+
+@dataclass(frozen=True)
+class BandTrade:
+    day: str
+    kind: str
+    dollars: float
+    price: float
+    shares: float
+    cost: float
+    cash_short: bool
+
+
+@dataclass(frozen=True)
+class BandState:
+    shares: float
+    cash: float
+    pending: Optional[BandAction] = None
+
+
+@dataclass(frozen=True)
+class BandBacktest:
+    plan: BandPlan
+    first_day: str
+    last_day: str
+    days: tuple[str, ...]
+    equity: tuple[float, ...]
+    hold_equity: tuple[float, ...]
+    invested_equity: tuple[float, ...]
+    trades: tuple[BandTrade, ...]
+    buys: int
+    trims: int
+    cash_short: int
+    final_value: float
+    final_cash: float
+    final_position: float
+    max_drawdown_pct: float
+    drawdown_peak_day: str
+    drawdown_trough_day: str
+    hold_final: float
+    hold_max_drawdown_pct: float
+    invested_final: float
+    invested_max_drawdown_pct: float
+    buy_level: float
+    trim_level: float
+    trend_trim_level: float
+
+
+@dataclass(frozen=True)
 class OptionContract:
     strike: float
     expiry: str
