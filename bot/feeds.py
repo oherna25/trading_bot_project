@@ -4,16 +4,17 @@ import html
 import http.cookiejar
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, time as clock, timezone
 from typing import Any, Callable, Mapping
 
 from bot.config import env_value, read_dotenv as _read_dotenv
-from bot.greeks import fill_greeks
+from bot.greeks import ET_ZONE, fill_greeks
 from bot.journal import Journal
 from bot.shapes import Bar, ChainSnapshot, DashboardSettings, OptionContract
 from bot.store import SnapshotStore
@@ -436,7 +437,9 @@ def _marketdata_eod(ctx: FeedContext) -> dict[str, Any]:
     return {"underlying": ctx.underlying, "contracts": contracts}
 
 
-def _yahoo_bars(ctx: FeedContext, interval: str, span: str) -> dict[str, Any]:
+def _yahoo_bars(
+    ctx: FeedContext, interval: str, span: str, strict: bool = False, adjusted: bool = False
+) -> dict[str, Any]:
     payload = ctx.http_get(
         f"{YAHOO_BASE_URL}/v8/finance/chart/{ctx.underlying}",
         headers={"User-Agent": "trading-bot/0.1"},
@@ -448,24 +451,32 @@ def _yahoo_bars(ctx: FeedContext, interval: str, span: str) -> dict[str, Any]:
     stamps = node.get("timestamp") or []
     quotes = _as_list((node.get("indicators") or {}).get("quote"))
     quote = quotes[0] if quotes else {}
+    adjclose: list[Any] = []
+    if adjusted:
+        adj_nodes = _as_list((node.get("indicators") or {}).get("adjclose"))
+        adjclose = (adj_nodes[0] if adj_nodes else {}).get("adjclose") or []
     bars: list[dict[str, Any]] = []
-    for stamp, o, h, low, c, v in zip(
-        stamps,
-        quote.get("open") or [],
-        quote.get("high") or [],
-        quote.get("low") or [],
-        quote.get("close") or [],
-        quote.get("volume") or [],
+    for i, (stamp, o, h, low, c, v) in enumerate(
+        zip(
+            stamps,
+            quote.get("open") or [],
+            quote.get("high") or [],
+            quote.get("low") or [],
+            quote.get("close") or [],
+            quote.get("volume") or [],
+        )
     ):
-        if stamp is None or c is None:
+        if stamp is None or c is None or (strict and o is None):
             continue
+        adj = adjclose[i] if i < len(adjclose) else None
+        scale = float(adj) / float(c) if adj is not None and float(c) > 0 else 1.0
         bars.append(
             {
                 "timestamp": datetime.fromtimestamp(int(stamp), tz=timezone.utc),
-                "open": float(o or c),
-                "high": float(h or c),
-                "low": float(low or c),
-                "close": float(c),
+                "open": float(o or c) * scale,
+                "high": float(h or c) * scale,
+                "low": float(low or c) * scale,
+                "close": float(c) * scale,
                 "volume": float(v or 0.0),
             }
         )
@@ -494,6 +505,25 @@ INTRADAY_TOP50 = (
 def sanitize_symbol(raw: str) -> str:
     """Yahoo form for a screener-style symbol: BRK/B -> BRK-B."""
     return str(raw or "").strip().upper().replace("/", "-").replace(".", "-")
+
+
+_SYMBOL_PATTERN = re.compile(r"[A-Z0-9][A-Z0-9.-]{0,9}")
+SESSION_CLOSE = clock(16, 0)
+
+
+def validate_symbol(raw: Any, name: str = "symbol") -> str:
+    """Reject anything that is not a plain ticker before it can reach a URL, then normalise it."""
+    upper = str(raw or "").strip().upper()
+    if not _SYMBOL_PATTERN.fullmatch(upper) or ".." in upper:
+        raise ValueError(f"{name} must be 1 to 10 letters, digits, dots or dashes")
+    return sanitize_symbol(upper)
+
+
+def _drop_open_session(bars: list[Bar], now: datetime) -> list[Bar]:
+    local = (now if now.tzinfo else now.replace(tzinfo=timezone.utc)).astimezone(ET_ZONE)
+    if local.time() >= SESSION_CLOSE:
+        return bars
+    return [b for b in bars if b.timestamp_utc.astimezone(ET_ZONE).date() != local.date()]
 
 
 def ingest_intraday(
@@ -535,6 +565,54 @@ def ingest_intraday(
             "count": len(bars),
             "latency_ms": latency_ms,
             "interval": interval,
+        },
+    )
+    return bars
+
+
+HISTORY_SPAN = "10y"
+
+
+def ingest_history(
+    symbol: str,
+    store: SnapshotStore,
+    journal: Journal,
+    now: datetime,
+    context_factory: Callable[[str], FeedContext] = live_context,
+    span: str = HISTORY_SPAN,
+) -> list[Bar]:
+    """Fetch long adjusted daily history via Yahoo into the store's uncapped history map.
+
+    A bar dated today (US/Eastern) is dropped before 16:00 Eastern, since its close is not final.
+    """
+    context = context_factory(validate_symbol(symbol))
+    raw = _yahoo_bars(context, "1d", span, strict=True, adjusted=True)
+    bars = [
+        Bar(
+            interval="1d",
+            timestamp_utc=b["timestamp"],
+            open=b["open"],
+            high=b["high"],
+            low=b["low"],
+            close=b["close"],
+            volume=b["volume"],
+        )
+        for b in raw["bars"]
+        if b["open"] > 0 and b["close"] > 0
+    ]
+    bars = _drop_open_session(bars, now)
+    if not bars:
+        raise FeedUnavailableError(f"feed yfinance returned no daily history for {context.underlying}")
+    store.save_history(raw["underlying"], bars)
+    journal.append(
+        now,
+        "history_ingested",
+        {
+            "source_name": "yfinance_history",
+            "symbol": raw["underlying"],
+            "count": len(bars),
+            "first_day": bars[0].timestamp_utc.date().isoformat(),
+            "last_day": bars[-1].timestamp_utc.date().isoformat(),
         },
     )
     return bars

@@ -41,7 +41,7 @@ MAX_BODY_BYTES = 10 * 1024 * 1024
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 
 
-FORM_PATHS = frozenset({"/settings", "/action", "/holdings", "/profile", "/session"})
+FORM_PATHS = frozenset({"/settings", "/action", "/holdings", "/profile", "/session", "/band"})
 
 
 def content_length(headers: Any) -> int:

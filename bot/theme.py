@@ -292,6 +292,7 @@ NAV_GROUPS = (
     )),
     ("Trade", (
         ("Agentic trader", "/deployments/page", "deployments"),
+        ("Band strategy", "/band", "band"),
         ("Track record", "/trackrecord", "trackrecord"),
         ("Live ordering", "/live", "live"),
     )),

@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import NewType, Optional
 from urllib.parse import unquote
 
-from bot.shapes import Bar, ChainSnapshot, DashboardSettings, Holding, OperatorProfile, PaperAccount, StrategyDeployment
+from bot.shapes import BandPlan, Bar, ChainSnapshot, DashboardSettings, Holding, OperatorProfile, PaperAccount, StrategyDeployment
 
 SnapshotId = NewType("SnapshotId", str)
 
@@ -58,6 +58,8 @@ class SnapshotStore:
         self._alert_rules: dict[str, dict] = {}
         self._paper_accounts: dict[str, PaperAccount] = {}
         self._deployments: dict[str, StrategyDeployment] = {}
+        self._history: dict[str, dict[str, Bar]] = {}
+        self._band_plan: Optional[BandPlan] = None
 
     def _stamp(self, snapshot_id: str) -> datetime:
         return self._snapshots[snapshot_id].timestamp_utc
@@ -273,6 +275,25 @@ class SnapshotStore:
     def remove_deployment(self, deployment_id: str) -> bool:
         return self._deployments.pop(str(deployment_id).strip(), None) is not None
 
+    def save_history(self, symbol: str, bars: list[Bar]) -> None:
+        """Merge daily bars by date; the last write for a date wins. Never pruned."""
+        days = self._history.setdefault(symbol, {})
+        for bar in bars:
+            days[bar.timestamp_utc.date().isoformat()] = bar
+
+    def read_history(self, symbol: str) -> list[Bar]:
+        days = self._history.get(symbol, {})
+        return [days[day] for day in sorted(days)]
+
+    def all_history(self) -> dict[str, list[Bar]]:
+        return {symbol: self.read_history(symbol) for symbol in self._history}
+
+    def save_band_plan(self, plan: Optional[BandPlan]) -> None:
+        self._band_plan = plan
+
+    def read_band_plan(self) -> Optional[BandPlan]:
+        return self._band_plan
+
     def restore(self, other: SnapshotStore) -> None:
         self._snapshots = dict(other._snapshots)
         self._bars = {underlying: list(bars) for underlying, bars in other._bars.items()}
@@ -285,6 +306,8 @@ class SnapshotStore:
         self._alert_rules = {rule_id: dict(rule) for rule_id, rule in other._alert_rules.items()}
         self._paper_accounts = dict(other._paper_accounts)
         self._deployments = dict(other._deployments)
+        self._history = {symbol: dict(days) for symbol, days in other._history.items()}
+        self._band_plan = other._band_plan
         self._rebuild_indexes()
 
     def merge_from(self, other: SnapshotStore) -> None:
@@ -304,3 +327,8 @@ class SnapshotStore:
             if rule_id not in self._alert_rules:
                 self._alert_rules[rule_id] = dict(rule)
         self._settings = other._settings
+        for symbol, by_day in other._history.items():
+            self._history.setdefault(symbol, {}).update(by_day)
+        # A plan saved on this store while a scratch copy ran must not be overwritten by the older copy.
+        if self._band_plan is None:
+            self._band_plan = other._band_plan

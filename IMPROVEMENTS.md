@@ -4,6 +4,13 @@ This file records the October 2026 logic and speed pass.
 It also lists what was deliberately left alone and what to build next.
 Every shipped item below has a regression test in the suite.
 
+## Dollar band backtest (2026-11-27)
+
+* `bot/band.py` is a pure engine for a fixed-dollar-target rule: add at the lower band, sell back to the target at the upper band (wider while a trend symbol is in an uptrend), decide at the close, size the order at the next open and bring the position back to the target from either side, spend only cash on hand. `bot/bandpage.py` fetches the history, runs it, and renders `/band`. Research only: no order path, venue, or scheduled run touches it.
+* Long daily history lives in its own `SnapshotStore` map (`save_history`, `read_history`), so the 500-bar cap and `prune` never trim it, and `restore` and `merge_from` carry it. The saved `BandPlan` rides along. The bundle gains `history.json` and `band_plan.json`; older bundles load without them. `ingest_history` pulls ten years of Yahoo daily bars (`6y` is not a range Yahoo documents), skips rows with a missing open or close, scales open, high, low, and close by adjclose over close (splits and dividends), drops a bar for a session still in progress, and journals `history_ingested`.
+* `GET /band` only reads the store. `POST /band` validates at the boundary (`parse_band_form`), fetches, saves the plan, journals `band_backtest`, and redirects. A bad field or feed failure returns 400 and leaves the saved plan alone. The `band_backtest` tool and `/band SYMBOL TARGET CASH [TREND]` run the same path.
+* Covered by `tests/test_bandpage.py`, plus history and plan cases in `tests/test_store.py` and `tests/test_persist.py`. The registry enumeration tests in `tests/test_muse.py` and `tests/test_slash.py` now list `band_backtest` and `band`.
+
 ## Modelled Greeks at ingest (2026-11-19)
 
 * The default Tradier sandbox chain has bid/ask but no Greeks, so every exposure chart read flat and the wheel dropped every contract. `ingest_chain` now calls `fill_greeks` in `bot/greeks.py` before saving. Spot comes from put-call parity at the nearest expiry with a call and put mid (`implied_spot`), else the latest stored bar. Each contract's IV is solved from its bid/ask mid with `ivrank.implied_volatility`, then only the missing Greeks are computed: delta and gamma per $1, vega and vanna per vol point, charm as the delta change per calendar day, put delta negative. Vendor values are never overwritten.

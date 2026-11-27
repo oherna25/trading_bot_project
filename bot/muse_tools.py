@@ -857,6 +857,30 @@ def _deployment_trackrecord_handler(
     return strategy_trackrecord_text(journal, deployment_id or None)
 
 
+def _band_backtest_handler(
+    args: dict[str, Any], store: SnapshotStore, journal: Journal, config: OperatorConfig, now: datetime, underlying: str
+) -> str:
+    del config, underlying
+    from bot import bandpage
+    from bot.feeds import FeedUnavailableError
+
+    fields = {name: args[name] for name in bandpage.BAND_FIELDS if str(args.get(name, "") or "").strip()}
+    if not fields:
+        plan = store.read_band_plan()
+        if plan is None:
+            raise ValueError("no saved band plan -- say /band SYMBOL TARGET CASH [TREND]")
+        result = bandpage.band_result(plan, store)
+        if result is None:
+            raise ValueError(f"no stored history for {plan.symbol} -- run /band {plan.symbol} again to fetch it")
+    else:
+        plan = bandpage.parse_band_form(fields)
+        try:
+            result = bandpage.run_band(plan, store, journal, now)
+        except FeedUnavailableError as exc:
+            raise ValueError(str(exc)) from exc
+    return bandpage.band_text(plan, result, bandpage.band_signal(plan, store))
+
+
 TOOL_REGISTRY: dict[str, MuseTool] = {
     "get_gex_brief": MuseTool("get_gex_brief", "Read the computed GEX brief for an underlying", _gex_brief_handler),
     "get_trade_cards": MuseTool(
@@ -1009,6 +1033,13 @@ TOOL_REGISTRY: dict[str, MuseTool] = {
         "run_agent_cycle",
         "Bounded agent cycle: observe deployments, Baseten Spark Open proposes a candidate pick or skip, deterministic engine validates/sizes/gates, then verify from the journal book",
         _run_agent_cycle_handler,
+    ),
+    "band_backtest": MuseTool(
+        "band_backtest",
+        "Backtest the dollar-band rule (keep a fixed dollar amount in one symbol, add or trim at percentage bands) "
+        "on long daily history: symbol, target, cash, optional trend_symbol, band_pct, trend_band_pct, start. "
+        "No arguments reports the saved plan without fetching. Historical simulation, not advice",
+        _band_backtest_handler,
     ),
     "show_builder": MuseTool(
         "show_builder", "Preview visual-builder guardrails as matching ideas plus backtest",

@@ -15,7 +15,7 @@ from urllib.parse import parse_qs
 from bot.charts import gamma_chart_html, regime_board_html
 from bot.config import env_value as _env_value
 from bot.exposure import compute_gex
-from bot.feeds import feed_health, feed_health_html
+from bot.feeds import FeedUnavailableError, feed_health, feed_health_html
 from bot.journal import Journal
 from bot.claude import sdk_available as claude_sdk_available
 from bot.models import user_model_form_defaults, user_model_status
@@ -334,6 +334,20 @@ def openapi_spec() -> dict:
                     "responses": {"200": {"description": "Track record page"}},
                 }
             },
+            "/band": {
+                "get": {
+                    "summary": "Dollar-band backtest form and saved result (reads the store, never fetches)",
+                    "responses": {"200": {"description": "Band strategy page"}},
+                },
+                "post": {
+                    "summary": "Fetch daily history, run the band backtest, and save the plan",
+                    "requestBody": {"required": True},
+                    "responses": {
+                        "200": {"description": "Backtest saved"},
+                        "400": {"description": "Invalid field or feed failure"},
+                    },
+                },
+            },
         },
     }
 
@@ -425,7 +439,7 @@ ACTION_POST_ONLY = frozenset({
     "backfill_iv", "load_snapshot", "read_chart_image", "read_document",
     "take_paper_trade", "take_live_trade", "onboarding_step",
     "set_alert_rule", "cancel_alert_rule",
-    "set_user_model", "clear_user_model",
+    "set_user_model", "clear_user_model", "band_backtest",
 })
 
 ACTION_ARG_KEYS = (
@@ -434,6 +448,7 @@ ACTION_ARG_KEYS = (
     "live_models", "grounding", "paper_trade",
     "commission", "commission_per_fill", "slippage_bps", "slippage",
     "rule", "rule_id", "id",
+    "target", "cash", "trend_symbol", "band_pct", "trend_band_pct", "start",
 )
 
 ACTION_FLAG_KEYS = frozenset({"live_models", "grounding", "paper_trade"})
@@ -1014,6 +1029,24 @@ def route_http(
         return HttpResponse.html(200, _action_html(tool, underlying, reply.reply, now, store))
     if method == "GET" and clean == "/settings":
         return HttpResponse.html(200, _settings_html(store))
+    if method == "GET" and clean == "/band":
+        from bot.bandpage import band_html
+
+        return HttpResponse.html(200, band_html(store, now))
+    if method == "POST" and clean == "/band":
+        from bot.bandpage import band_html, parse_band_form, run_band
+
+        if not isinstance(payload, dict):
+            return _fail(400, "band must be an object or a form post")
+        try:
+            run_band(parse_band_form(payload), store, journal, now)
+        except (ValueError, FeedUnavailableError) as exc:
+            if isinstance(payload, FormData):
+                return HttpResponse.html(400, band_html(store, now, error=str(exc), fields=payload))
+            return _fail(400, str(exc))
+        if isinstance(payload, FormData):
+            return HttpResponse.redirect("/band")
+        return HttpResponse.json(200, {"ok": True})
     if method == "GET" and clean == "/live":
         return HttpResponse.html(200, _live_html(store, journal, now))
     if method == "POST" and clean == "/live":

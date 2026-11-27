@@ -8,6 +8,7 @@ from typing import Any
 
 from bot.journal import Journal
 from bot.shapes import (
+    BandPlan,
     Bar,
     ChainSnapshot,
     DashboardSettings,
@@ -32,6 +33,8 @@ EARNINGS_FILE = "earnings.json"
 ALERT_RULES_FILE = "alert_rules.json"
 PAPER_ACCOUNTS_FILE = "paper_accounts.json"
 DEPLOYMENTS_FILE = "deployments.json"
+HISTORY_FILE = "history.json"
+BAND_PLAN_FILE = "band_plan.json"
 
 
 def _freeze(value: Any) -> Any:
@@ -288,6 +291,39 @@ def _thaw_deployment(raw: dict[str, Any]) -> StrategyDeployment:
     )
 
 
+def _freeze_band_plan(plan: BandPlan) -> dict[str, Any]:
+    return {
+        "symbol": plan.symbol,
+        "target": plan.target,
+        "cash": plan.cash,
+        "trend_symbol": plan.trend_symbol,
+        "band_pct": plan.band_pct,
+        "trend_band_pct": plan.trend_band_pct,
+        "fast": plan.fast,
+        "slow": plan.slow,
+        "cost_bps": plan.cost_bps,
+        "start": plan.start,
+    }
+
+
+def _thaw_band_plan(raw: dict[str, Any]) -> BandPlan:
+    defaults = BandPlan("", 0.0, 0.0)
+    trend = raw.get("trend_symbol")
+    start = raw.get("start")
+    return BandPlan(
+        symbol=str(raw["symbol"]),
+        target=float(raw["target"]),
+        cash=float(raw["cash"]),
+        trend_symbol=None if trend is None else str(trend),
+        band_pct=float(raw.get("band_pct", defaults.band_pct)),
+        trend_band_pct=float(raw.get("trend_band_pct", defaults.trend_band_pct)),
+        fast=int(raw.get("fast", defaults.fast)),
+        slow=int(raw.get("slow", defaults.slow)),
+        cost_bps=float(raw.get("cost_bps", defaults.cost_bps)),
+        start=None if start is None else str(start),
+    )
+
+
 def _write_json(path: str, payload: Any) -> None:
     tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as handle:
@@ -373,6 +409,19 @@ def save_bundle(
         os.path.join(store_dir, DEPLOYMENTS_FILE),
         [_freeze_deployment(deployment) for deployment in store.list_deployments()],
     )
+    _write_json(
+        os.path.join(store_dir, HISTORY_FILE),
+        [
+            _freeze_bar(symbol, bar)
+            for symbol, bars in store.all_history().items()
+            for bar in bars
+        ],
+    )
+    plan = store.read_band_plan()
+    _write_json(
+        os.path.join(store_dir, BAND_PLAN_FILE),
+        _freeze_band_plan(plan) if plan is not None else None,
+    )
     return bundle_mtimes(store_dir)
 
 
@@ -445,12 +494,26 @@ def load_bundle(store_dir: str) -> tuple[SnapshotStore, Journal]:
             for item in raw_deployments:
                 if isinstance(item, dict) and item.get("id"):
                     store.save_deployment(_thaw_deployment(item))
+    history_path = os.path.join(store_dir, HISTORY_FILE)
+    if os.path.exists(history_path):
+        raw_history = _read_json(history_path)
+        if isinstance(raw_history, list):
+            for item in raw_history:
+                if isinstance(item, dict):
+                    symbol, bar = _thaw_bar(item)
+                    store.save_history(symbol, [bar])
+    band_path = os.path.join(store_dir, BAND_PLAN_FILE)
+    if os.path.exists(band_path):
+        raw_plan = _read_json(band_path)
+        if isinstance(raw_plan, dict):
+            store.save_band_plan(_thaw_band_plan(raw_plan))
     return store, journal
 
 
 BUNDLE_FILES = (
     SNAPSHOTS_FILE, BARS_FILE, JOURNAL_FILE, PROFILE_FILE, IV_FILE, HOLDINGS_FILE,
     SETTINGS_FILE, EARNINGS_FILE, ALERT_RULES_FILE, PAPER_ACCOUNTS_FILE, DEPLOYMENTS_FILE,
+    HISTORY_FILE, BAND_PLAN_FILE,
 )
 
 

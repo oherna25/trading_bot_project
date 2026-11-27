@@ -146,3 +146,41 @@ def test_bars_stay_sorted_and_latest_is_newest():
     store.save_bar("TEST", Bar(interval="1d", timestamp_utc=NOW - timedelta(days=1), open=1.0, high=1.0, low=1.0, close=2.0, volume=1.0))
     assert [bar.close for bar in store.read_bars("TEST")] == [1.0, 2.0, 3.0]
     assert store.read_latest_bar("TEST").close == 3.0
+
+
+def _daily(day_index, close):
+    return Bar(interval="1d", timestamp_utc=datetime(2020, 1, 1, tzinfo=timezone.utc) + timedelta(days=day_index),
+               open=close, high=close, low=close, close=close, volume=1.0)
+
+
+def test_history_merges_by_date_and_last_write_wins():
+    store = SnapshotStore()
+    store.save_history("TEST", [_daily(2, 3.0), _daily(0, 1.0)])
+    store.save_history("TEST", [_daily(1, 2.0), _daily(2, 9.0)])
+    assert [bar.close for bar in store.read_history("TEST")] == [1.0, 2.0, 9.0]
+    assert store.read_history("MISSING") == []
+
+
+def test_history_and_band_plan_survive_prune_restore_and_merge():
+    from bot.shapes import BandPlan
+
+    store = SnapshotStore()
+    store.save_history("TEST", [_daily(i, float(i + 1)) for i in range(700)])
+    store.save_band_plan(BandPlan("TEST", 1000.0, 500.0, start="2020-03-01"))
+    store.prune(keep_per_underlying=5)
+    assert len(store.read_history("TEST")) == 700
+
+    restored = SnapshotStore()
+    restored.restore(store)
+    assert restored.read_history("TEST") == store.read_history("TEST")
+    assert restored.read_band_plan() == store.read_band_plan()
+
+    merged = SnapshotStore()
+    merged.save_history("TEST", [_daily(700, 701.0)])
+    merged.save_band_plan(BandPlan("OTHER", 1.0, 1.0))
+    merged.merge_from(store)
+    assert len(merged.read_history("TEST")) == 701
+    assert merged.read_band_plan().symbol == "OTHER"
+    empty = SnapshotStore()
+    empty.merge_from(store)
+    assert empty.read_band_plan() == store.read_band_plan()

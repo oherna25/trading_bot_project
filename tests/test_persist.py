@@ -186,3 +186,31 @@ def test_save_bundle_returns_current_mtimes_and_leaves_no_tmp(tmp_path):
     written = save_bundle(str(tmp_path), store, journal)
     assert written == bundle_mtimes(str(tmp_path))
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_bundle_keeps_long_history_and_band_plan_and_old_bundles_load(tmp_path):
+    from datetime import timedelta
+
+    from bot.shapes import BandPlan, Bar
+
+    store, journal = _seeded()
+    start = datetime(2018, 1, 1, tzinfo=timezone.utc)
+    bars = [
+        Bar("1d", start + timedelta(days=i), 10.0 + i, 11.0 + i, 9.0 + i, 10.5 + i, 100.0)
+        for i in range(800)
+    ]
+    store.save_history("TEST", bars)
+    plan = BandPlan("TEST", 5000.0, 2500.0, trend_symbol="QQQ", band_pct=0.2, fast=5, slow=50, start="2019-01-01")
+    store.save_band_plan(plan)
+    save_bundle(str(tmp_path), store, journal)
+
+    loaded, _ = load_bundle(str(tmp_path))
+    assert loaded.read_history("TEST") == bars
+    assert loaded.read_band_plan() == plan
+
+    for name in ("history.json", "band_plan.json"):
+        os.remove(tmp_path / name)
+    old, _ = load_bundle(str(tmp_path))
+    assert old.read_history("TEST") == []
+    assert old.read_band_plan() is None
+    assert old.list_underlyings() == ["TEST"]

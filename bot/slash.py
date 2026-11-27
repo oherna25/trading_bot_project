@@ -54,6 +54,18 @@ def _close_args(rest: str) -> dict[str, Any]:
     return {"command": f"close {rest}".strip()}
 
 
+def _band_args(rest: str) -> dict[str, Any]:
+    parts = rest.split()
+    if not parts:
+        return {}
+    if len(parts) not in (3, 4):
+        raise ValueError("usage: /band SYMBOL TARGET CASH [TREND]")
+    args = {"symbol": parts[0], "target": parts[1], "cash": parts[2]}
+    if len(parts) == 4:
+        args["trend_symbol"] = parts[3]
+    return args
+
+
 SLASH_COMMANDS: dict[str, SlashCommand] = {
     "profile": SlashCommand("profile", "get_profile", "/profile", _no_args),
     "dashboard": SlashCommand("dashboard", "get_dashboard", "/dashboard", _no_args),
@@ -70,6 +82,7 @@ SLASH_COMMANDS: dict[str, SlashCommand] = {
     "tier": SlashCommand("tier", "get_tier_status", "/tier", _no_args),
     "share": SlashCommand("share", "share_card", "/share [index]", _share_args),
     "close": SlashCommand("close", "portfolio_command", "/close <what>", _close_args),
+    "band": SlashCommand("band", "band_backtest", "/band SYMBOL TARGET CASH [TREND]", _band_args),
     "help": SlashCommand("help", "help", "/help", _no_args),
     "commands": SlashCommand("commands", "commands", "/commands", _no_args),
     "info": SlashCommand("info", "info", "/info", _no_args),
@@ -92,6 +105,7 @@ COMMAND_DESCRIPTIONS = {
     "tier": "show model tier spend and status",
     "share": "share one trade card caption",
     "close": "close positions by plain words",
+    "band": "backtest the dollar-band rule on daily history (no arguments shows the saved plan)",
     "help": "list command usages",
     "commands": "list every command with descriptions",
     "info": "explain app features",
