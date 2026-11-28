@@ -342,6 +342,7 @@ def openapi_spec() -> dict:
                 "post": {
                     "summary": (
                         "Fetch daily history, run the band backtest, and save the plan. "
+                        "sweep_symbols, sweep_pct, and sweep_floor turn on the quarterly sweep. "
                         "paper=start or paper=stop starts or stops the daily paper run of the saved plan"
                     ),
                     "requestBody": {"required": True},
@@ -452,6 +453,7 @@ ACTION_ARG_KEYS = (
     "commission", "commission_per_fill", "slippage_bps", "slippage",
     "rule", "rule_id", "id",
     "target", "cash", "trend_symbol", "band_pct", "trend_band_pct", "start",
+    "sweep_symbols", "sweep_pct", "sweep_floor",
 )
 
 ACTION_FLAG_KEYS = frozenset({"live_models", "grounding", "paper_trade"})

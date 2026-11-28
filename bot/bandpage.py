@@ -12,16 +12,18 @@ from typing import Any, Callable, Mapping, Optional
 
 from bot import feeds
 from bot.band import backtest, decide, levels, strong_trend
+from bot.bandhistory import plan_symbols, sweep_history
 from bot.bandrun import LEDGER_NOTE, band_run_result
 from bot.feeds import FeedContext, ingest_history, validate_symbol
 from bot.journal import Journal
-from bot.shapes import BandAction, BandBacktest, BandPaperRun, BandPlan, Bar
+from bot.shapes import BandAction, BandBacktest, BandPaperRun, BandPlan, BandSweep, BandSweepBuy, Bar
 from bot.store import SnapshotStore
 
 BAND_FIELDS = (
     "symbol", "target", "cash", "trend_symbol", "band_pct", "trend_band_pct",
-    "fast", "slow", "cost_bps", "start",
+    "fast", "slow", "cost_bps", "start", "sweep_symbols", "sweep_pct", "sweep_floor",
 )
+MAX_SWEEP_SYMBOLS = 5
 MAX_DOLLARS = 1e9
 CHART_POINTS = 400
 TRADES_SHOWN = 20
@@ -29,6 +31,7 @@ CHART_WIDTH = 920
 CHART_HEIGHT = 260
 
 _DEFAULTS = BandPlan("", 0.0, 0.0)
+_SWEEP_DEFAULTS = BandSweep(())
 
 
 def _symbol(fields: Mapping[str, Any], name: str, required: bool) -> Optional[str]:
@@ -62,6 +65,22 @@ def _number(
     return value
 
 
+def _sweep(fields: Mapping[str, Any], symbol: str, cash: float) -> Optional[BandSweep]:
+    """The sweep is off until long-term symbols are named. The cash floor defaults to the reserve."""
+    raw = fields.get("sweep_symbols", "")
+    names = raw if isinstance(raw, (list, tuple)) else str(raw or "").replace(",", " ").split()
+    symbols = tuple(dict.fromkeys(validate_symbol(str(name), "sweep_symbols") for name in names))
+    if not symbols:
+        return None
+    if len(symbols) > MAX_SWEEP_SYMBOLS:
+        raise ValueError(f"sweep_symbols takes at most {MAX_SWEEP_SYMBOLS} symbols")
+    if symbol in symbols:
+        raise ValueError("sweep_symbols must not include the traded symbol")
+    pct = _number(fields, "sweep_pct", 0.0, 100.0, _SWEEP_DEFAULTS.pct * 100, low_open=True)
+    floor = _number(fields, "sweep_floor", 0.0, MAX_DOLLARS, cash)
+    return BandSweep(symbols, pct / 100.0, floor)
+
+
 def parse_band_form(fields: Mapping[str, Any]) -> BandPlan:
     """Validate form or tool input. Percent fields arrive in percent units."""
     symbol = _symbol(fields, "symbol", True)
@@ -89,6 +108,7 @@ def parse_band_form(fields: Mapping[str, Any]) -> BandPlan:
         symbol=symbol, target=target, cash=cash, trend_symbol=trend_symbol,
         band_pct=band / 100.0, trend_band_pct=trend_band / 100.0,
         fast=fast, slow=slow, cost_bps=cost, start=start,
+        sweep=_sweep(fields, symbol, cash),
     )
 
 
@@ -109,8 +129,11 @@ def band_result(plan: BandPlan, store: SnapshotStore) -> Optional[BandBacktest]:
         trend = store.read_history(plan.trend_symbol)
         if not trend:
             return None
+    held = sweep_history(plan, store)
+    if held is None:
+        return None
     # The trend average gets the full stored history so it is warm on day one.
-    return backtest(bars, plan, trend)
+    return backtest(bars, plan, trend, held)
 
 
 def band_signal(plan: BandPlan, store: SnapshotStore) -> Optional[BandAction]:
@@ -137,7 +160,7 @@ def run_band(
 ) -> BandBacktest:
     # Resolved at call time so a test can patch bot.feeds.live_context.
     factory = context_factory or feeds.live_context
-    for symbol in dict.fromkeys(s for s in (plan.symbol, plan.trend_symbol) if s):
+    for symbol in plan_symbols(plan):
         ingest_history(symbol, store, journal, now, factory)
     result = band_result(plan, store)
     if result is None:
@@ -157,6 +180,12 @@ def run_band(
             "slow": plan.slow,
             "cost_bps": plan.cost_bps,
             "start": plan.start,
+            "sweep_symbols": list(plan.sweep.symbols) if plan.sweep else [],
+            "sweep_pct": plan.sweep.pct if plan.sweep else None,
+            "sweep_floor": plan.sweep.floor if plan.sweep else None,
+            "transfers": len(result.transfers),
+            "swept": sum(t.dollars for t in result.transfers),
+            "final_long_term": result.final_long_term,
             "first_day": result.first_day,
             "last_day": result.last_day,
             "final_value": result.final_value,
@@ -185,6 +214,13 @@ def caveat_line(plan: BandPlan) -> str:
         "Historical simulation, not advice and not a forecast: orders decided at the close fill at the "
         f"next open with {plan.cost_bps:g} bps modelled cost, cash earns no interest, and figures are "
         "before taxes."
+    )
+
+
+def sweep_rule_words(sweep: BandSweep) -> str:
+    return (
+        f"at each quarter end, move {sweep.pct * 100:g}% of new gains above the last quarter-end high "
+        f"into {', '.join(sweep.symbols)}, using only cash above {_usd(sweep.floor)}"
     )
 
 
@@ -225,7 +261,8 @@ def band_text(plan: BandPlan, result: BandBacktest, action: Optional[BandAction]
         ),
         f"window: {result.first_day} to {result.last_day} ({len(result.days)} days)",
         f"final value {_usd(result.final_value)} (cash {_usd(result.final_cash)}, "
-        f"position {_usd(result.final_position)})",
+        f"position {_usd(result.final_position)}"
+        + (f", long-term holdings {_usd(result.final_long_term)})" if plan.sweep else ")"),
         f"buys {result.buys}, trims {result.trims}, cash ran short {result.cash_short}",
         f"worst drawdown {_pct(result.max_drawdown_pct)} (peak {result.drawdown_peak_day}, "
         f"trough {result.drawdown_trough_day})",
@@ -234,6 +271,12 @@ def band_text(plan: BandPlan, result: BandBacktest, action: Optional[BandAction]
         f"everything invested at the start: {_usd(result.invested_final)}, worst drawdown "
         f"{_pct(result.invested_max_drawdown_pct)}",
     ]
+    if plan.sweep:
+        lines.insert(2, "sweep: " + sweep_rule_words(plan.sweep))
+        lines.append(
+            f"quarterly sweep: {len(result.transfers)} transfer(s) moved "
+            f"{_usd(sum(t.dollars for t in result.transfers))} into {', '.join(plan.sweep.symbols)}"
+        )
     if action is not None:
         lines.append("now: " + _signal_sentence(plan, result, action))
     lines.append(caveat_line(plan))
@@ -251,7 +294,8 @@ def band_svg(result: BandBacktest) -> str:
     left, right, top, bottom = 76, 16, 18, 34
     plot_w, plot_h = width - left - right, height - top - bottom
     picks = _sample(len(result.days))
-    strategy = [result.equity[i] for i in picks]
+    total = result.total_equity
+    strategy = [total[i] for i in picks]
     held = [result.hold_equity[i] for i in picks]
     low, high = min(strategy + held), max(strategy + held)
     if high == low:
@@ -307,6 +351,7 @@ def _form_values(plan: Optional[BandPlan], fields: Optional[Mapping[str, Any]]) 
             "fast": str(_DEFAULTS.fast),
             "slow": str(_DEFAULTS.slow),
             "cost_bps": f"{_DEFAULTS.cost_bps:g}",
+            "sweep_pct": f"{_SWEEP_DEFAULTS.pct * 100:g}",
         }
         return {name: shown.get(name, "") for name in BAND_FIELDS}
     return {
@@ -320,6 +365,9 @@ def _form_values(plan: Optional[BandPlan], fields: Optional[Mapping[str, Any]]) 
         "slow": str(plan.slow),
         "cost_bps": f"{plan.cost_bps:g}",
         "start": plan.start or "",
+        "sweep_symbols": " ".join(plan.sweep.symbols) if plan.sweep else "",
+        "sweep_pct": f"{(plan.sweep or _SWEEP_DEFAULTS).pct * 100:g}",
+        "sweep_floor": f"{plan.sweep.floor:g}" if plan.sweep else "",
     }
 
 
@@ -336,6 +384,9 @@ def _form_html(values: Mapping[str, str]) -> str:
         + _field("slow", "slow average, days", values["slow"])
         + _field("cost_bps", "cost per trade, bps", values["cost_bps"])
         + _field("start", "start date (optional)", values["start"], "YYYY-MM-DD")
+        + _field("sweep_symbols", "long-term symbols for the quarterly sweep (optional)", values["sweep_symbols"], "tickers, blank for off")
+        + _field("sweep_pct", "share of new gains to sweep, percent", values["sweep_pct"])
+        + _field("sweep_floor", "cash the sweep never touches", values["sweep_floor"], "blank uses the cash reserve")
         + '<button class="solid" type="submit">fetch history and run</button></form>'
     )
 
@@ -346,7 +397,42 @@ def _intro_html() -> str:
         "the position to a band around that amount. Add when it falls to the lower edge, trim back to "
         "the amount when it reaches the upper edge, otherwise hold. Orders are sized at the next open, bring the position "
         "back to the amount, and only spend cash on hand. An optional trend symbol widens the upper edge while it trades "
-        "above its fast average and the fast average is above the slow one.</p>"
+        "above its fast average and the fast average is above the slow one. An optional quarterly sweep "
+        "moves a share of new gains into long-term symbols you name. Those are bought and never sold.</p>"
+    )
+
+
+def _sweep_buys_table(buys: list[BandSweepBuy]) -> str:
+    if not buys:
+        return '<p class="sub">No long-term purchases yet.</p>'
+    return (
+        "<table><thead><tr><th>Day</th><th>Bought</th><th>Dollars</th><th>Price</th></tr></thead><tbody>"
+        + "".join(
+            f"<tr><td>{html.escape(b.day)}</td><td>{html.escape(b.symbol)}</td>"
+            f"<td>{html.escape(_usd(b.dollars))}</td><td>{b.price:,.2f}</td></tr>"
+            for b in reversed(buys[-TRADES_SHOWN:])
+        )
+        + "</tbody></table>"
+    )
+
+
+def _sweep_html(sweep: BandSweep, result: BandBacktest, through: Optional[str]) -> str:
+    """The sweep block. `through` limits it to days the paper run has journaled."""
+    transfers = [t for t in result.transfers if through is None or t.day <= through]
+    buys = [b for b in result.sweep_buys if through is None or b.day <= through]
+    held = result.final_long_term if through is None else result.long_term[result.days.index(through)]
+    words = sweep_rule_words(sweep)
+    return (
+        f"<h2>Quarterly sweep</h2><p class=\"sub\">{html.escape(words[0].upper() + words[1:])}. "
+        "A quarter is judged at its last close and the cash moves at the next open. "
+        "Long-term holdings are never sold to fund an add.</p>"
+        '<div class="stats">'
+        + _tile(str(len(transfers)), "transfers")
+        + _tile(_usd(sum(t.dollars for t in transfers)), "cash moved")
+        + _tile(_usd(held), "long-term holdings now")
+        + _tile(str(sum(1 for t in transfers if t.capped)), "times spare cash limited it")
+        + "</div>"
+        + _sweep_buys_table(buys)
     )
 
 
@@ -370,6 +456,7 @@ def _result_html(plan: BandPlan, result: BandBacktest, action: Optional[BandActi
         + _tile(_usd(result.final_value), "final value")
         + _tile(_usd(result.final_cash), "cash")
         + _tile(_usd(result.final_position), "position")
+        + (_tile(_usd(result.final_long_term), "long-term holdings") if plan.sweep else "")
         + _tile(str(result.buys), "buys")
         + _tile(str(result.trims), "trims")
         + _tile(str(result.cash_short), "times cash ran short")
@@ -380,7 +467,7 @@ def _result_html(plan: BandPlan, result: BandBacktest, action: Optional[BandActi
         f"trough {html.escape(result.drawdown_trough_day)}.</p>"
     )
     rows = (
-        ("The rules", result.final_value, result.max_drawdown_pct),
+        ("The rules with the sweep" if plan.sweep else "The rules", result.final_value, result.max_drawdown_pct),
         ("The opening position left alone", result.hold_final, result.hold_max_drawdown_pct),
         ("Everything invested at the start", result.invested_final, result.invested_max_drawdown_pct),
     )
@@ -396,7 +483,9 @@ def _result_html(plan: BandPlan, result: BandBacktest, action: Optional[BandActi
     )
     chart = (
         f'<h2>Equity</h2><div class="chart-panel">{band_svg(result)}</div>'
-        '<p class="sub">Solid line: the rules. Dashed line: the opening position left alone.</p>'
+        '<p class="sub">Solid line: the rules'
+        + (", long-term holdings included" if plan.sweep else "")
+        + ". Dashed line: the opening position left alone.</p>"
     )
     recent = list(reversed(result.trades[-TRADES_SHOWN:]))
     if recent:
@@ -420,7 +509,8 @@ def _result_html(plan: BandPlan, result: BandBacktest, action: Optional[BandActi
         "Cash earns no interest. Figures are before taxes. Drawdowns use closing values. "
         "A result depends heavily on the start date.</p>"
     )
-    return rules + now_block + tiles + compare + chart + trades + caveats
+    sweep = _sweep_html(plan.sweep, result, None) if plan.sweep else ""
+    return rules + now_block + tiles + compare + chart + sweep + trades + caveats
 
 
 def _paper_button(mode: str, label: str, solid: bool) -> str:
@@ -464,6 +554,7 @@ def _paper_html(plan: Optional[BandPlan], run: Optional[BandPaperRun], store: Sn
             f", or {_usd(trend_trim_level)} while {html.escape(rp.trend_symbol)} is in an uptrend"
             if rp.trend_symbol else ""
         )
+        + (f". Sweep: {html.escape(sweep_rule_words(rp.sweep))}" if rp.sweep else "")
         + f". Started {html.escape(run.started_day)}. These rules stay fixed when you run a new backtest."
     )
     body = head + f'<p class="sub">{rules}</p>'
@@ -479,10 +570,11 @@ def _paper_html(plan: Optional[BandPlan], run: Optional[BandPaperRun], store: Sn
     i = shown[-1]
     body += (
         '<div class="stats">'
-        + _tile(_usd(result.equity[i]), "account value")
+        + _tile(_usd(result.total_equity[i]), "account value")
         + _tile(_usd(result.positions[i]), "position")
         + _tile(_usd(result.cash_by_day[i]), "cash")
-        + _tile(_usd(result.equity[i] - rp.target - rp.cash), "change since start")
+        + (_tile(_usd(result.long_term[i]), "long-term holdings") if rp.sweep else "")
+        + _tile(_usd(result.total_equity[i] - rp.target - rp.cash), "change since start")
         + _tile(str(len(shown)), "days run")
         + _tile(result.days[i], "last close read")
         + "</div>"
@@ -503,6 +595,8 @@ def _paper_html(plan: Optional[BandPlan], run: Optional[BandPaperRun], store: Sn
         )
     else:
         body += '<p class="sub">No fills yet.</p>'
+    if rp.sweep:
+        body += _sweep_html(rp.sweep, result, result.days[i]).replace("<h2>Quarterly sweep</h2>", "<h3>Quarterly sweep</h3>")
     body += (
         f'<p class="sub">{LEDGER_NOTE.replace("No order was", "No order is ever")} Figures are rebuilt from adjusted '
         "prices each session, so a split or dividend can shift past figures slightly. The journal keeps "

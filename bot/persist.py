@@ -10,6 +10,7 @@ from bot.journal import Journal
 from bot.shapes import (
     BandPaperRun,
     BandPlan,
+    BandSweep,
     Bar,
     ChainSnapshot,
     DashboardSettings,
@@ -305,6 +306,11 @@ def _freeze_band_plan(plan: BandPlan) -> dict[str, Any]:
         "slow": plan.slow,
         "cost_bps": plan.cost_bps,
         "start": plan.start,
+        "sweep": None if plan.sweep is None else {
+            "symbols": list(plan.sweep.symbols),
+            "pct": plan.sweep.pct,
+            "floor": plan.sweep.floor,
+        },
     }
 
 
@@ -312,6 +318,14 @@ def _thaw_band_plan(raw: dict[str, Any]) -> BandPlan:
     defaults = BandPlan("", 0.0, 0.0)
     trend = raw.get("trend_symbol")
     start = raw.get("start")
+    raw_sweep = raw.get("sweep")
+    sweep = None
+    if isinstance(raw_sweep, dict) and raw_sweep.get("symbols"):
+        sweep = BandSweep(
+            tuple(str(s) for s in raw_sweep["symbols"]),
+            float(raw_sweep.get("pct", BandSweep(()).pct)),
+            float(raw_sweep.get("floor", 0.0)),
+        )
     return BandPlan(
         symbol=str(raw["symbol"]),
         target=float(raw["target"]),
@@ -323,6 +337,7 @@ def _thaw_band_plan(raw: dict[str, Any]) -> BandPlan:
         slow=int(raw.get("slow", defaults.slow)),
         cost_bps=float(raw.get("cost_bps", defaults.cost_bps)),
         start=None if start is None else str(start),
+        sweep=sweep,
     )
 
 

@@ -214,3 +214,22 @@ def test_bundle_keeps_long_history_and_band_plan_and_old_bundles_load(tmp_path):
     assert old.read_history("TEST") == []
     assert old.read_band_plan() is None
     assert old.list_underlyings() == ["TEST"]
+
+
+def test_band_plan_sweep_round_trips_and_a_plan_saved_before_the_sweep_loads(tmp_path):
+    import json
+    from dataclasses import replace
+
+    from bot.shapes import BandPlan, BandSweep
+
+    store, journal = _seeded()
+    plan = BandPlan("TEST", 5000.0, 2500.0, sweep=BandSweep(("VTI", "VXUS"), 0.4, 1500.0))
+    store.save_band_plan(plan)
+    save_bundle(str(tmp_path), store, journal)
+    assert load_bundle(str(tmp_path))[0].read_band_plan() == plan
+
+    path = tmp_path / "band_plan.json"
+    raw = json.loads(path.read_text())
+    del raw["sweep"]
+    path.write_text(json.dumps(raw))
+    assert load_bundle(str(tmp_path))[0].read_band_plan() == replace(plan, sweep=None)

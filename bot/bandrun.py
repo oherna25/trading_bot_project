@@ -19,6 +19,7 @@ from typing import Callable, Optional
 
 from bot import feeds
 from bot.band import backtest
+from bot.bandhistory import plan_symbols, sweep_history
 from bot.feeds import ET_ZONE, SESSION_CLOSE, FeedContext, ingest_history
 from bot.journal import Journal
 from bot.shapes import BandBacktest, BandPaperRun, Bar
@@ -68,6 +69,9 @@ def start_band_run(store: SnapshotStore, journal: Journal, now: datetime) -> Ban
             "fast": run.plan.fast,
             "slow": run.plan.slow,
             "cost_bps": run.plan.cost_bps,
+            "sweep_symbols": list(run.plan.sweep.symbols) if run.plan.sweep else [],
+            "sweep_pct": run.plan.sweep.pct if run.plan.sweep else None,
+            "sweep_floor": run.plan.sweep.floor if run.plan.sweep else None,
             "started_day": run.started_day,
         },
     )
@@ -100,16 +104,23 @@ def band_run_result(run: BandPaperRun, store: SnapshotStore) -> Optional[BandBac
         trend = store.read_history(run.plan.trend_symbol)
         if not trend:
             return None
-    return backtest(bars, run.plan, trend)
+    held = sweep_history(run.plan, store)
+    if held is None:
+        return None
+    # Replay only as far as every long-term symbol reaches, so a sweep is never
+    # passed without its purchase and days already journaled stay on the page.
+    covered = min((_day(series[-1]) for series in held.values()), default=_day(bars[-1]))
+    bars = [b for b in bars if _day(b) <= covered]
+    if not bars:
+        return None
+    return backtest(bars, run.plan, trend, held)
 
 
 def _fetch_due(run: BandPaperRun, store: SnapshotStore, now: datetime) -> bool:
     expected = last_closed_weekday(now)
     if expected <= max(run.started_day, run.last_day or "", run.checked_day or ""):
         return False
-    for symbol in (run.plan.symbol, run.plan.trend_symbol):
-        if not symbol:
-            continue
+    for symbol in plan_symbols(run.plan):
         history = store.read_history(symbol)
         if not history or _day(history[-1]) < expected:
             return True
@@ -130,7 +141,7 @@ def run_band_paper(
     if _fetch_due(run, store, now):
         factory = context_factory or feeds.live_context
         try:
-            for symbol in dict.fromkeys(s for s in (plan.symbol, plan.trend_symbol) if s):
+            for symbol in plan_symbols(plan):
                 ingest_history(symbol, store, journal, now, factory)
         except Exception as exc:
             # The transport re-raises some HTTP errors raw. None of them may abort the session.
@@ -147,6 +158,7 @@ def run_band_paper(
     if not fresh:
         return None
     fills = {trade.day: trade for trade in result.trades}
+    transfers = {transfer.day: transfer for transfer in result.transfers}
     for i in fresh:
         day = result.days[i]
         if i == 0:
@@ -156,6 +168,33 @@ def run_band_paper(
                 "band_paper_opened",
                 {"symbol": plan.symbol, "day": day, "dollars": plan.target, "price": price},
             )
+        transfer = transfers.get(day)
+        if transfer is not None:
+            journal.append(
+                now,
+                "band_paper_sweep",
+                {
+                    "symbol": plan.symbol,
+                    "day": day,
+                    "quarter_end": transfer.quarter_end,
+                    "eligible": transfer.eligible,
+                    "dollars": transfer.dollars,
+                    "capped": transfer.capped,
+                },
+            )
+        for buy in result.sweep_buys:
+            if buy.day == day:
+                journal.append(
+                    now,
+                    "band_paper_sweep_buy",
+                    {
+                        "symbol": buy.symbol,
+                        "day": day,
+                        "dollars": buy.dollars,
+                        "price": buy.price,
+                        "cost": buy.cost,
+                    },
+                )
         trade = fills.get(day)
         if trade is not None:
             journal.append(
@@ -183,14 +222,18 @@ def run_band_paper(
                 "strong_trend": action.strong_trend,
                 "position": result.positions[i],
                 "cash": result.cash_by_day[i],
-                "value": result.equity[i],
+                "long_term": result.long_term[i],
+                "value": result.total_equity[i],
             },
         )
     store.save_band_run(replace(run, last_day=result.days[-1]))
     filled = sum(1 for i in fresh if result.days[i] in fills)
     last = result.actions[-1]
+    swept = sum(transfers[result.days[i]].dollars for i in fresh if result.days[i] in transfers)
+    kept = f"long-term ${result.final_long_term:,.0f}, " if plan.sweep else ""
     return (
-        f"band paper {plan.symbol} {result.last_day}: {len(fresh)} new day(s), {filled} fill(s). "
-        f"Position ${result.final_position:,.0f}, cash ${result.final_cash:,.0f}, "
+        f"band paper {plan.symbol} {result.last_day}: {len(fresh)} new day(s), {filled} fill(s)"
+        + (f", ${swept:,.0f} swept to long-term holdings" if swept else "")
+        + f". Position ${result.final_position:,.0f}, cash ${result.final_cash:,.0f}, {kept}"
         f"value ${result.final_value:,.0f}. Rule at the close: {last.kind}. {LEDGER_NOTE}"
     )

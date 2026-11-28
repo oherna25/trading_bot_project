@@ -4,13 +4,21 @@ This file records the October 2026 logic and speed pass.
 It also lists what was deliberately left alone and what to build next.
 Every shipped item below has a regression test in the suite.
 
+## Band quarterly sweep (2026-11-28)
+
+* `BandPlan.sweep` (`BandSweep(symbols, pct, floor)`) turns on a quarter-end sweep inside `backtest`. New gains are the trading account plus earlier transfers, less the highest earlier quarter-end figure. `sweep_amount` moves `pct` of them, limited to cash above `floor`, at the first open of the next quarter. `_LongTerm` splits the dollars evenly, buys at that open with the modelled cost, never sells, and keeps dollars waiting when a symbol has no bar.
+* `BandBacktest` gains `long_term`, `transfers`, `sweep_buys`, `final_long_term`, and `total_equity`. `equity` stays cash plus position. `final_value` and the drawdown use the total, so a transfer is not a loss. With the sweep off every figure is unchanged.
+* The form, the `band_backtest` tool, and the action keys take `sweep_symbols`, `sweep_pct`, `sweep_floor`. `bot/bandhistory.py` lists the histories a plan reads. The paper run fetches the long-term symbols, advances only as far as each one reaches, and journals `band_paper_sweep` and `band_paper_sweep_buy` once.
+* Checked against the source post on Yahoo history, 2021-11-24 to 2026-11-24: 70 trims, seven transfers, the first on 2024-04-01, $23,394 buying SPY and $23,844 buying the three-stock basket. All match.
+* Not built: a comparison row for the rules without the sweep, a chat tool for start and stop, and a holiday calendar.
+
 ## Band paper run (2026-11-27)
 
 * `bot/bandrun.py` follows the saved band rules forward as a simulated account. `start_band_run` snapshots the plan and records the start day; `run_band_paper` runs inside `run_session_core` beside `run_deployments`. It fetches history once per closed weekday, replays `backtest` over bars dated after the start day, and journals each new bar exactly once (`band_paper_opened`, `band_paper_fill`, `band_paper_decision`, `band_paper_failed`).
 * Only `BandPaperRun(plan, started_day, last_day, checked_day)` persists (`band_run.json`). No share count is saved, because Yahoo rescales adjusted prices after splits and dividends. `backtest` now accepts a single bar and returns per-day `positions`, `cash_by_day`, and `actions`.
 * It is not routed through `review_intent` or `submit_paper`: no intent is built, and there is no venue or live path. `merge_from` only takes progress on the same run, so a run stopped during a session stays stopped.
 * `/band` gains start and stop buttons (`POST /band` with `paper=start` or `paper=stop`) and a status block. Covered by `tests/test_bandrun.py`.
-* Not built: the quarterly sweep from the source post, a chat tool for start and stop, and a holiday calendar.
+* Not built here: a chat tool for start and stop, and a holiday calendar. The quarterly sweep followed on 2026-11-28.
 
 ## Dollar band backtest (2026-11-27)
 

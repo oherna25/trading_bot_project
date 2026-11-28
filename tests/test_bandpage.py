@@ -10,7 +10,7 @@ from bot.feeds import FeedContext, FeedUnavailableError, ingest_history
 from bot.journal import Journal
 from bot.muse import dispatch_tool, route_http
 from bot.muse_http import FormData
-from bot.shapes import BandAction, BandPlan, Bar, default_operator_config
+from bot.shapes import BandAction, BandPlan, BandSweep, Bar, default_operator_config
 from bot.slash import SLASH_COMMANDS, slash_response
 from bot.store import SnapshotStore
 
@@ -356,3 +356,63 @@ def test_run_band_accepts_an_explicit_context_factory():
     plan = BandPlan("SPY", 1000.0, 1000.0)
     result = run_band(plan, store, journal, NOW, feed({"SPY": yahoo(wave())}))
     assert result.first_day < result.last_day and store.read_band_plan() == plan
+
+
+SWEEP_FORM = {**FORM, "trend_symbol": "", "sweep_symbols": "vti, vxus", "sweep_floor": "500"}
+
+
+@pytest.fixture
+def live_sweep(monkeypatch):
+    payloads = {"SPY": yahoo(wave()), "VTI": yahoo(rising()), "VXUS": yahoo(rising())}
+    monkeypatch.setattr("bot.feeds.live_context", feed(payloads))
+
+
+def test_parse_band_form_reads_the_sweep_and_leaves_it_off_by_default():
+    assert parse_band_form(FORM).sweep is None
+    sweep = parse_band_form(SWEEP_FORM).sweep
+    assert sweep == BandSweep(("VTI", "VXUS"), 0.25, 500.0)
+    defaulted = parse_band_form({**FORM, "sweep_symbols": "VTI VTI", "sweep_pct": "40"}).sweep
+    assert defaulted == BandSweep(("VTI",), 0.40, 1000.0)
+    assert parse_band_form({**FORM, "sweep_symbols": ["vti"]}).sweep.symbols == ("VTI",)
+
+
+@pytest.mark.parametrize("change", [
+    {"sweep_symbols": "A B C D E F"},
+    {"sweep_symbols": "SPY"},
+    {"sweep_symbols": "../x"},
+    {"sweep_symbols": "VTI", "sweep_pct": "0"},
+    {"sweep_symbols": "VTI", "sweep_pct": "101"},
+    {"sweep_symbols": "VTI", "sweep_floor": "-1"},
+])
+def test_parse_band_form_rejects_a_bad_sweep(change):
+    with pytest.raises(ValueError, match="sweep_"):
+        parse_band_form({**FORM, **change})
+
+
+def test_post_with_a_sweep_fetches_the_long_term_symbols_and_the_page_shows_it(live_sweep, monkeypatch):
+    store, journal = SnapshotStore(), Journal()
+    assert post(SWEEP_FORM, store, journal).status == 302
+    result = band_result(store.read_band_plan(), store)
+    assert result.transfers and result.sweep_buys
+    assert result.final_value == pytest.approx(result.final_cash + result.final_position + result.final_long_term)
+    assert [e.payload["symbol"] for e in journal.entries() if e.kind == "history_ingested"] == ["SPY", "VTI", "VXUS"]
+    (entry,) = [e.payload for e in journal.entries() if e.kind == "band_backtest"]
+    assert entry["sweep_symbols"] == ["VTI", "VXUS"] and entry["sweep_floor"] == 500.0
+    assert entry["transfers"] == len(result.transfers)
+    monkeypatch.setattr("bot.feeds.live_context", lambda s: pytest.fail("the page must not fetch"))
+    body = get(store).body.decode()
+    for text in ("Quarterly sweep", "long-term holdings", "cash moved", "into VTI, VXUS, using", 'value="VTI VXUS"', 'value="500"'):
+        assert text in body
+    assert not HEX_COLOR.search(body.split("<body", 1)[1].split("<h2>Your rules", 1)[1])
+    reply = dispatch_tool("band_backtest", {}, store, journal, CONFIG, NOW)
+    assert reply.ok and "quarterly sweep:" in reply.reply and "sweep: at each quarter end" in reply.reply
+
+
+def test_a_plan_with_a_sweep_has_no_result_until_every_long_term_history_is_stored(live_sweep):
+    store, journal = SnapshotStore(), Journal()
+    plan = parse_band_form(SWEEP_FORM)
+    ingest_history("SPY", store, journal, NOW, feed({"SPY": yahoo(wave())}))
+    ingest_history("VTI", store, journal, NOW, feed({"VTI": yahoo(rising())}))
+    assert band_result(plan, store) is None
+    store.save_band_plan(plan)
+    assert "Submit the form again" in get(store).body.decode()

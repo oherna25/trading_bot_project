@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from bot.band import backtest, decide, fill, levels, sma, step, strong_trend
-from bot.shapes import BandAction, BandPlan, BandState, Bar
+from bot.band import backtest, decide, fill, levels, sma, step, strong_trend, sweep_amount
+from bot.shapes import BandAction, BandPlan, BandState, BandSweep, BandTransfer, Bar
 
 START = datetime(2025, 1, 2, tzinfo=timezone.utc)
 
@@ -277,3 +277,118 @@ def test_per_day_series_line_up_with_equity() -> None:
     assert len(result.actions) == len(result.positions) == len(result.cash_by_day) == len(result.days)
     for value, position, cash in zip(result.equity, result.positions, result.cash_by_day):
         assert value == pytest.approx(position + cash)
+
+
+# START is 2025-01-02 and bars are one per calendar day, so index 88 is 2025-03-31,
+# index 89 is 2025-04-01, and index 180 is 2025-07-01.
+QUARTER_END, NEXT_QUARTER = 88, 89
+
+
+def gain_then_flat(n: int = 100) -> list[Bar]:
+    """One jump from 100 to 140 trims $2,000 into cash, then nothing moves."""
+    return [bar(0, 100.0, 100.0)] + [bar(i, 140.0, 140.0) for i in range(1, n)]
+
+
+def swept(symbols: tuple[str, ...] = ("VTI",), floor: float = 5000.0, cost_bps: float = 0.0) -> BandPlan:
+    return BandPlan("SPY", 5000.0, 5000.0, cost_bps=cost_bps, sweep=BandSweep(symbols, 0.25, floor))
+
+
+def test_sweep_amount_matches_the_two_worked_examples() -> None:
+    sweep = BandSweep(("VTI",), 0.25, 5000.0)
+    assert sweep_amount(2000.0, 9000.0, sweep) == pytest.approx(500.0)
+    assert sweep_amount(2000.0, 5100.0, sweep) == pytest.approx(100.0)
+    assert sweep_amount(2000.0, 4000.0, sweep) == 0.0
+    assert sweep_amount(0.0, 9000.0, sweep) == 0.0
+
+
+def test_no_sweep_leaves_the_result_as_it_was() -> None:
+    result = backtest(wobble(200), PLAN)
+    assert result.transfers == () and result.sweep_buys == ()
+    assert set(result.long_term) == {0.0}
+    assert result.total_equity == result.equity
+    assert result.final_value == result.equity[-1]
+
+
+def test_quarter_end_gain_moves_a_quarter_of_it_at_the_next_open() -> None:
+    result = backtest(gain_then_flat(), swept(), sweep_bars={"VTI": flat_bars([50.0] * 100)})
+    assert result.transfers == (BandTransfer("2025-04-01", "2025-03-31", 2000.0, 500.0, False),)
+    assert result.cash_by_day[QUARTER_END] == pytest.approx(7000.0)
+    assert result.cash_by_day[NEXT_QUARTER] == pytest.approx(6500.0)
+    assert result.long_term[QUARTER_END] == 0.0
+    assert result.long_term[NEXT_QUARTER] == pytest.approx(500.0)
+    (buy,) = result.sweep_buys
+    assert (buy.day, buy.symbol, buy.price) == ("2025-04-01", "VTI", 50.0)
+    assert buy.shares == pytest.approx(10.0)
+    # Moving cash is not a loss: the whole account is worth the same before and after.
+    assert result.total_equity[NEXT_QUARTER] == pytest.approx(result.total_equity[QUARTER_END])
+    assert result.max_drawdown_pct == pytest.approx(0.0)
+    assert result.final_value == pytest.approx(12000.0)
+
+
+def test_sweep_only_spends_cash_above_the_floor() -> None:
+    result = backtest(gain_then_flat(), swept(floor=6900.0), sweep_bars={"VTI": flat_bars([50.0] * 100)})
+    assert result.transfers == (BandTransfer("2025-04-01", "2025-03-31", 2000.0, 100.0, True),)
+    assert min(result.cash_by_day[NEXT_QUARTER:]) == pytest.approx(6900.0)
+
+
+def test_no_new_high_means_no_second_transfer() -> None:
+    result = backtest(gain_then_flat(190), swept(), sweep_bars={"VTI": flat_bars([50.0] * 190)})
+    assert [t.day for t in result.transfers] == ["2025-04-01"]
+
+
+def test_a_capped_quarter_still_raises_the_high() -> None:
+    # The first quarter's gain is counted even though no cash was spare, so it is not swept later.
+    result = backtest(gain_then_flat(190), swept(floor=7000.0), sweep_bars={"VTI": flat_bars([50.0] * 190)})
+    assert result.transfers == ()
+
+
+def test_sweep_splits_evenly_and_charges_cost() -> None:
+    bars = {"VTI": flat_bars([50.0] * 100), "VXUS": flat_bars([25.0] * 100)}
+    result = backtest(gain_then_flat(), swept(("VTI", "VXUS"), cost_bps=100.0), sweep_bars=bars)
+    (transfer,) = result.transfers
+    assert [(b.symbol, b.dollars) for b in result.sweep_buys] == [
+        ("VTI", pytest.approx(transfer.dollars / 2)), ("VXUS", pytest.approx(transfer.dollars / 2)),
+    ]
+    for buy in result.sweep_buys:
+        assert buy.shares * buy.price + buy.cost == pytest.approx(buy.dollars)
+        assert buy.cost == pytest.approx(buy.shares * buy.price * 0.01)
+
+
+def test_swept_dollars_wait_when_the_holding_has_no_bar_that_day() -> None:
+    vti = [b for i, b in enumerate(flat_bars([50.0] * 100)) if i != NEXT_QUARTER]
+    result = backtest(gain_then_flat(), swept(), sweep_bars={"VTI": vti})
+    assert result.long_term[NEXT_QUARTER] == pytest.approx(500.0)
+    assert [b.day for b in result.sweep_buys] == ["2025-04-02"]
+    never = backtest(gain_then_flat(), swept(), sweep_bars={})
+    assert never.sweep_buys == () and never.final_long_term == pytest.approx(500.0)
+
+
+def test_long_term_holdings_are_never_sold_to_fund_a_dip() -> None:
+    crash = gain_then_flat(95) + [bar(i, 140.0 * 0.8 ** (i - 94), 140.0 * 0.8 ** (i - 94)) for i in range(95, 125)]
+    result = backtest(crash, swept(), sweep_bars={"VTI": flat_bars([50.0] * 125)})
+    assert result.cash_short > 0
+    assert result.final_long_term == pytest.approx(500.0)
+    assert len(result.sweep_buys) == 1
+
+
+def test_sweep_has_no_lookahead_across_the_quarter_boundary() -> None:
+    bars = wobble(200)
+    plan = BandPlan("SPY", 5000.0, 5000.0, sweep=BandSweep(("VTI",), 0.25, 1000.0))
+    held = {"VTI": wobble(200, seed=5)}
+    full = backtest(bars, plan, sweep_bars=held)
+    assert full.transfers
+    for n in (QUARTER_END, NEXT_QUARTER, NEXT_QUARTER + 1, 181, 182):
+        part = backtest(bars[:n], plan, sweep_bars=held)
+        assert part.equity == full.equity[:n]
+        assert part.long_term == full.long_term[:n]
+        assert part.cash_by_day == full.cash_by_day[:n]
+        assert part.transfers == tuple(t for t in full.transfers if t.day <= part.last_day)
+
+
+def test_sweep_rejects_bad_input() -> None:
+    with pytest.raises(ValueError):
+        backtest(gain_then_flat(), swept())
+    with pytest.raises(ValueError):
+        backtest(gain_then_flat(), swept(symbols=()), sweep_bars={})
+    with pytest.raises(ValueError):
+        backtest(gain_then_flat(), BandPlan("SPY", 5000.0, 5000.0, sweep=BandSweep(("VTI",), 1.5)), sweep_bars={})

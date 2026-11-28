@@ -1038,6 +1038,7 @@ TOOL_REGISTRY: dict[str, MuseTool] = {
         "band_backtest",
         "Backtest the dollar-band rule (keep a fixed dollar amount in one symbol, add or trim at percentage bands) "
         "on long daily history: symbol, target, cash, optional trend_symbol, band_pct, trend_band_pct, start. "
+        "Optional quarterly sweep of new gains into long-term symbols: sweep_symbols, sweep_pct, sweep_floor. "
         "No arguments reports the saved plan without fetching. Historical simulation, not advice",
         _band_backtest_handler,
     ),

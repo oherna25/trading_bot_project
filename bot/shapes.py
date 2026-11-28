@@ -20,6 +20,13 @@ class Bar:
 
 
 @dataclass(frozen=True)
+class BandSweep:
+    symbols: tuple[str, ...]
+    pct: float = 0.25
+    floor: float = 0.0
+
+
+@dataclass(frozen=True)
 class BandPlan:
     symbol: str
     target: float
@@ -31,6 +38,7 @@ class BandPlan:
     slow: int = 100
     cost_bps: float = 10.0
     start: Optional[str] = None
+    sweep: Optional[BandSweep] = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +57,25 @@ class BandTrade:
     shares: float
     cost: float
     cash_short: bool
+
+
+@dataclass(frozen=True)
+class BandTransfer:
+    day: str
+    quarter_end: str
+    eligible: float
+    dollars: float
+    capped: bool
+
+
+@dataclass(frozen=True)
+class BandSweepBuy:
+    day: str
+    symbol: str
+    dollars: float
+    price: float
+    shares: float
+    cost: float
 
 
 @dataclass(frozen=True)
@@ -87,6 +114,17 @@ class BandBacktest:
     positions: tuple[float, ...] = ()
     cash_by_day: tuple[float, ...] = ()
     actions: tuple[BandAction, ...] = ()
+    long_term: tuple[float, ...] = ()
+    transfers: tuple[BandTransfer, ...] = ()
+    sweep_buys: tuple[BandSweepBuy, ...] = ()
+    final_long_term: float = 0.0
+
+    @property
+    def total_equity(self) -> tuple[float, ...]:
+        """Trading account plus long-term holdings. Equal to `equity` when no sweep ran."""
+        if not self.long_term:
+            return self.equity
+        return tuple(e + held for e, held in zip(self.equity, self.long_term))
 
 
 @dataclass(frozen=True)

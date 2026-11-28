@@ -9,7 +9,7 @@ from bot.journal import Journal
 from bot.muse import route_http
 from bot.muse_http import FormData
 from bot.persist import load_bundle, save_bundle
-from bot.shapes import BandPaperRun, BandPlan, default_operator_config
+from bot.shapes import BandPaperRun, BandPlan, BandSweep, Bar, default_operator_config
 from bot.store import SnapshotStore
 
 CONFIG = default_operator_config()
@@ -332,3 +332,118 @@ def test_json_posts_start_and_stop_and_need_the_token_when_one_is_set():
     denied = route_http("POST", "/band", {"paper": "stop"}, store, journal, CONFIG, START,
                         auth_token="secret", authorization="Bearer nope")
     assert denied.status == 401 and store.read_band_run() is not None
+
+
+SWEPT = BandPlan("SPY", 1000.0, 1000.0, cost_bps=0.0, sweep=BandSweep(("VTI",), 0.25, 1000.0))
+YEAR_END = [(2026, 12, d) for d in (22, 23, 24, 28, 29, 30, 31)] + [(2027, 1, d) for d in (4, 5)]
+YEAR_END_CLOSES = [100.0, 140.0] + [140.0] * 7
+
+
+def year_end_run(symbols=("SPY", "VTI"), through=len(YEAR_END)):
+    """A run started 2026-12-21 whose one trim leaves a $400 gain at the year-end close."""
+    store, journal = SnapshotStore(), Journal()
+    store.save_band_plan(SWEPT)
+    start_band_run(store, journal, datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc))
+    for symbol in symbols:
+        closes = YEAR_END_CLOSES if symbol == "SPY" else [50.0] * len(YEAR_END)
+        opens = [100.0, 100.0] + closes[2:] if symbol == "SPY" else closes
+        store.save_history(symbol, [
+            Bar("1d", datetime(*day, 14, 30, tzinfo=timezone.utc), o, max(o, c), min(o, c), c, 1000.0)
+            for day, o, c in list(zip(YEAR_END, opens, closes))[:through]
+        ])
+    return store, journal
+
+
+JAN_5 = datetime(2027, 1, 5, 22, 0, tzinfo=timezone.utc)
+NO_FETCH = Feed(RuntimeError("the stored history is current, so nothing should fetch"))
+
+
+def test_start_snapshots_the_sweep_and_journals_it():
+    store, journal = year_end_run()
+    assert store.read_band_run().plan.sweep == SWEPT.sweep
+    (entry,) = entries(journal, "band_paper_started")
+    assert (entry["sweep_symbols"], entry["sweep_pct"], entry["sweep_floor"]) == (["VTI"], 0.25, 1000.0)
+
+
+def test_the_quarter_end_sweep_is_journaled_once_with_its_purchase():
+    store, journal = year_end_run()
+    line = run_band_paper(store, journal, JAN_5, NO_FETCH)
+    assert "$100 swept to long-term holdings" in line and "long-term $100" in line
+    (sweep,) = entries(journal, "band_paper_sweep")
+    assert (sweep["day"], sweep["quarter_end"]) == ("2027-01-04", "2026-12-31")
+    assert sweep["eligible"] == pytest.approx(400.0) and sweep["dollars"] == pytest.approx(100.0)
+    (buy,) = entries(journal, "band_paper_sweep_buy")
+    assert (buy["symbol"], buy["day"], buy["price"]) == ("VTI", "2027-01-04", 50.0)
+    by_day = {e["day"]: e for e in entries(journal, "band_paper_decision")}
+    assert by_day["2026-12-31"]["long_term"] == 0.0 and by_day["2026-12-31"]["cash"] == pytest.approx(1400.0)
+    assert by_day["2027-01-04"]["long_term"] == pytest.approx(100.0)
+    assert by_day["2027-01-04"]["cash"] == pytest.approx(1300.0)
+    assert by_day["2027-01-04"]["value"] == pytest.approx(by_day["2026-12-31"]["value"])
+    count = len(journal.entries())
+    assert run_band_paper(store, journal, JAN_5, NO_FETCH) is None
+    assert len(journal.entries()) == count
+
+
+def test_a_sweep_journaled_day_by_day_matches_the_catch_up():
+    store, journal = year_end_run(through=7)
+    run_band_paper(store, journal, datetime(2026, 12, 31, 22, 0, tzinfo=timezone.utc), NO_FETCH)
+    assert entries(journal, "band_paper_sweep") == []
+    later, _ = year_end_run()
+    for symbol in ("SPY", "VTI"):
+        store.save_history(symbol, later.read_history(symbol))
+    run_band_paper(store, journal, JAN_5, NO_FETCH)
+    assert [e["day"] for e in entries(journal, "band_paper_sweep")] == ["2027-01-04"]
+    days = [e["day"] for e in entries(journal, "band_paper_decision")]
+    assert days == sorted(set(days)) and len(days) == len(YEAR_END)
+
+
+def test_the_run_only_advances_as_far_as_every_long_term_symbol_reaches(monkeypatch):
+    full, _ = year_end_run()
+    store, journal = year_end_run(through=7)
+    year_end = datetime(2026, 12, 31, 22, 0, tzinfo=timezone.utc)
+    run_band_paper(store, journal, year_end, NO_FETCH)
+    assert store.read_band_run().last_day == "2026-12-31"
+    # The traded symbol moves ahead alone, as after a backtest of another plan.
+    store.save_history("SPY", full.read_history("SPY"))
+    assert band_run_result(store.read_band_run(), store).last_day == "2026-12-31"
+    count = len(journal.entries())
+    assert run_band_paper(store, journal, year_end, NO_FETCH) is None
+    assert len(journal.entries()) == count
+    monkeypatch.setattr("bot.feeds.live_context", lambda s: pytest.fail("must not fetch"))
+    paper = page(store, year_end).split("Daily paper run", 1)[1]
+    assert "Waiting for the first daily close" not in paper and "2026-12-31" in paper
+    assert "days run" in paper
+    store.save_history("VTI", full.read_history("VTI"))
+    run_band_paper(store, journal, JAN_5, NO_FETCH)
+    assert [e["day"] for e in entries(journal, "band_paper_sweep")] == ["2027-01-04"]
+    days = [e["day"] for e in entries(journal, "band_paper_decision")]
+    assert days == sorted(set(days)) and days[-1] == "2027-01-05"
+
+
+def test_a_missing_long_term_history_is_fetched_and_a_failure_keeps_the_place():
+    store, journal = year_end_run(symbols=("SPY",))
+    assert band_run_result(store.read_band_run(), store) is None
+    feed = Feed(FeedUnavailableError("down"))
+    assert run_band_paper(store, journal, JAN_5, feed) is None
+    assert feed.calls == 1 and store.read_band_run().last_day is None
+    assert kinds(journal)[-1] == "band_paper_failed"
+
+
+def test_the_sweep_symbols_are_fetched_with_the_traded_one():
+    store, journal = started(BandPlan("SPY", 1000.0, 1000.0, sweep=BandSweep(("VTI", "VXUS"), 0.25, 1000.0)))
+    feed = Feed(BEFORE + AFTER[:1])
+    assert run_band_paper(store, journal, after_close(3), feed) is not None
+    assert [e["symbol"] for e in entries(journal, "history_ingested")] == ["SPY", "VTI", "VXUS"]
+
+
+def test_a_run_with_a_sweep_survives_the_bundle_and_shows_on_the_page(tmp_path, monkeypatch):
+    store, journal = year_end_run()
+    run_band_paper(store, journal, JAN_5, NO_FETCH)
+    save_bundle(str(tmp_path), store, journal)
+    loaded, _ = load_bundle(str(tmp_path))
+    assert loaded.read_band_run() == store.read_band_run()
+    assert loaded.read_band_plan() == SWEPT
+    monkeypatch.setattr("bot.feeds.live_context", lambda s: pytest.fail("must not fetch"))
+    paper = page(loaded, JAN_5).split("Daily paper run", 1)[1]
+    for text in ("Quarterly sweep", "long-term holdings", "2027-01-04", "VTI", "$100"):
+        assert text in paper
