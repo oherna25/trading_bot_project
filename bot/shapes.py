@@ -20,6 +20,122 @@ class Bar:
 
 
 @dataclass(frozen=True)
+class BandSweep:
+    symbols: tuple[str, ...]
+    pct: float = 0.25
+    floor: float = 0.0
+
+
+@dataclass(frozen=True)
+class BandPlan:
+    symbol: str
+    target: float
+    cash: float
+    trend_symbol: Optional[str] = None
+    band_pct: float = 0.10
+    trend_band_pct: float = 0.50
+    fast: int = 20
+    slow: int = 100
+    cost_bps: float = 10.0
+    start: Optional[str] = None
+    sweep: Optional[BandSweep] = None
+
+
+@dataclass(frozen=True)
+class BandAction:
+    kind: str
+    trigger: float
+    strong_trend: bool
+
+
+@dataclass(frozen=True)
+class BandTrade:
+    day: str
+    kind: str
+    dollars: float
+    price: float
+    shares: float
+    cost: float
+    cash_short: bool
+
+
+@dataclass(frozen=True)
+class BandTransfer:
+    day: str
+    quarter_end: str
+    eligible: float
+    dollars: float
+    capped: bool
+
+
+@dataclass(frozen=True)
+class BandSweepBuy:
+    day: str
+    symbol: str
+    dollars: float
+    price: float
+    shares: float
+    cost: float
+
+
+@dataclass(frozen=True)
+class BandState:
+    shares: float
+    cash: float
+    pending: Optional[BandAction] = None
+
+
+@dataclass(frozen=True)
+class BandBacktest:
+    plan: BandPlan
+    first_day: str
+    last_day: str
+    days: tuple[str, ...]
+    equity: tuple[float, ...]
+    hold_equity: tuple[float, ...]
+    invested_equity: tuple[float, ...]
+    trades: tuple[BandTrade, ...]
+    buys: int
+    trims: int
+    cash_short: int
+    final_value: float
+    final_cash: float
+    final_position: float
+    max_drawdown_pct: float
+    drawdown_peak_day: str
+    drawdown_trough_day: str
+    hold_final: float
+    hold_max_drawdown_pct: float
+    invested_final: float
+    invested_max_drawdown_pct: float
+    buy_level: float
+    trim_level: float
+    trend_trim_level: float
+    positions: tuple[float, ...] = ()
+    cash_by_day: tuple[float, ...] = ()
+    actions: tuple[BandAction, ...] = ()
+    long_term: tuple[float, ...] = ()
+    transfers: tuple[BandTransfer, ...] = ()
+    sweep_buys: tuple[BandSweepBuy, ...] = ()
+    final_long_term: float = 0.0
+
+    @property
+    def total_equity(self) -> tuple[float, ...]:
+        """Trading account plus long-term holdings. Equal to `equity` when no sweep ran."""
+        if not self.long_term:
+            return self.equity
+        return tuple(e + held for e, held in zip(self.equity, self.long_term))
+
+
+@dataclass(frozen=True)
+class BandPaperRun:
+    plan: BandPlan
+    started_day: str
+    last_day: Optional[str] = None
+    checked_day: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class OptionContract:
     strike: float
     expiry: str
@@ -34,6 +150,7 @@ class OptionContract:
     bid: Optional[float] = None
     ask: Optional[float] = None
     iv: Optional[float] = None
+    greeks_modelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,6 +185,14 @@ class GexProfile:
     put_exposure: float = 0.0
     per_strike_call_exposure: dict[float, float] = field(default_factory=dict)
     per_strike_put_exposure: dict[float, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ExposureGrid:
+    snapshot_id: str
+    strikes: tuple[float, ...]
+    expiries: tuple[str, ...]
+    cells: dict[tuple[float, str], float]
 
 
 @dataclass(frozen=True)
@@ -155,25 +280,6 @@ class UserModelConfig:
     api_key: str
     base_url: str
     model_id: str
-
-
-@dataclass(frozen=True)
-class ImageOptions:
-    """Tuning knobs for Muse Image one-off generation.
-
-    None means omit the field and keep the server default. Size is an
-    aspect hint such as 1024x1536, or auto for the default aspect.
-    """
-
-    n: int = 1
-    size: Optional[str] = None
-    response_format: Optional[str] = None
-    output_format: Optional[str] = None
-    reasoning_strength: Optional[str] = None
-    enable_image_search: Optional[bool] = None
-    enable_web_search: Optional[bool] = None
-    enable_shell: Optional[bool] = None
-    user: Optional[str] = None
 
 
 @dataclass(frozen=True)

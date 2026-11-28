@@ -85,7 +85,6 @@ def run_session_core(
     context_factory: Callable[[str], FeedContext] = live_context,
     live_models: bool = False,
     grounding: bool = False,
-    cards: bool = False,
     paper_trade: bool = False,
     broad: bool | None = None,
 ) -> str:
@@ -111,7 +110,6 @@ def run_session_core(
                     context_factory,
                     live_models,
                     grounding,
-                    cards,
                     paper_trade,
                 )
                 push_alerts(symbol, store, journal, moment)
@@ -147,6 +145,11 @@ def run_session_core(
     deployment_text = run_deployments(store, journal, moment)
     if deployment_text:
         replies.append(deployment_text)
+    from bot.bandrun import run_band_paper
+
+    band_text = run_band_paper(store, journal, moment, context_factory)
+    if band_text:
+        replies.append(band_text)
     from bot.tradecards import drain_reason_queue
 
     drain_reason_queue(max_jobs=32)
@@ -169,7 +172,6 @@ def run_scheduled_session(
     context_factory: Callable[[str], FeedContext] = live_context,
     live_models: bool = False,
     grounding: bool = False,
-    cards: bool = False,
     paper_trade: bool = False,
 ) -> str:
     store, journal = load_bundle(store_dir)
@@ -184,7 +186,6 @@ def run_scheduled_session(
         context_factory,
         live_models,
         grounding,
-        cards,
         paper_trade,
     )
     moment = now or datetime.now(timezone.utc)

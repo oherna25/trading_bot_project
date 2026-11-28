@@ -33,7 +33,6 @@ class MuseChatRequest:
     underlying: str = "SPY"
     live_models: bool = False
     grounding: bool = False
-    cards: bool = False
     llm_router: bool = False
 
 
@@ -110,7 +109,7 @@ def _spark_audit_handler(
     live = args.get("live_models", False) if isinstance(args, dict) else False
     grounding = args.get("grounding", False) if isinstance(args, dict) else False
     return spark_audit_response(
-        str(query or "spark audit"), underlying, store, journal, now,
+        str(query or "claude audit"), underlying, store, journal, now,
         live_models=bool(live), grounding=bool(grounding),
     )
 
@@ -314,7 +313,6 @@ def _session_run_handler(
         underlying,
         live_models=bool(flags.get("live_models", False)),
         grounding=bool(flags.get("grounding", False)),
-        cards=bool(flags.get("cards", False)),
         now=now,
         paper_trade=bool(flags.get("paper_trade", True)),
     )
@@ -417,11 +415,9 @@ def _share_tool_handler(
     except (TypeError, ValueError):
         raise ValueError("index must be an integer") from None
     snapshot = args.get("snapshot")
-    live = bool(args.get("live_models", False)) if isinstance(args, dict) else False
     return share_card(
         index, underlying, store, journal, now,
         snapshot_id=str(snapshot) if snapshot else None,
-        live_models=live,
     )
 
 
@@ -861,6 +857,30 @@ def _deployment_trackrecord_handler(
     return strategy_trackrecord_text(journal, deployment_id or None)
 
 
+def _band_backtest_handler(
+    args: dict[str, Any], store: SnapshotStore, journal: Journal, config: OperatorConfig, now: datetime, underlying: str
+) -> str:
+    del config, underlying
+    from bot import bandpage
+    from bot.feeds import FeedUnavailableError
+
+    fields = {name: args[name] for name in bandpage.BAND_FIELDS if str(args.get(name, "") or "").strip()}
+    if not fields:
+        plan = store.read_band_plan()
+        if plan is None:
+            raise ValueError("no saved band plan -- say /band SYMBOL TARGET CASH [TREND]")
+        result = bandpage.band_result(plan, store)
+        if result is None:
+            raise ValueError(f"no stored history for {plan.symbol} -- run /band {plan.symbol} again to fetch it")
+    else:
+        plan = bandpage.parse_band_form(fields)
+        try:
+            result = bandpage.run_band(plan, store, journal, now)
+        except FeedUnavailableError as exc:
+            raise ValueError(str(exc)) from exc
+    return bandpage.band_text(plan, result, bandpage.band_signal(plan, store))
+
+
 TOOL_REGISTRY: dict[str, MuseTool] = {
     "get_gex_brief": MuseTool("get_gex_brief", "Read the computed GEX brief for an underlying", _gex_brief_handler),
     "get_trade_cards": MuseTool(
@@ -875,7 +895,7 @@ TOOL_REGISTRY: dict[str, MuseTool] = {
     "get_vex_brief": MuseTool("get_vex_brief", "Read the computed VEX brief for an underlying", _vex_brief_handler),
     "get_dex_brief": MuseTool("get_dex_brief", "Read the computed DEX brief for an underlying", _dex_brief_handler),
     "get_spark_audit": MuseTool(
-        "get_spark_audit", "Muse Spark audit: model thesis checked against the engine", _spark_audit_handler
+        "get_spark_audit", "Claude audit: model thesis checked against the engine", _spark_audit_handler
     ),
     "journal_tail": MuseTool("journal_tail", "Read the tail of the journal", _journal_tail_handler),
     "paper_pnl": MuseTool("paper_pnl", "Report paper P&L from journaled fills", _paper_pnl_handler),
@@ -904,10 +924,10 @@ TOOL_REGISTRY: dict[str, MuseTool] = {
         "read_chart_image", "Read a chart screenshot against engine positioning", _chart_image_handler
     ),
     "read_document": MuseTool(
-        "read_document", "Segment and read a document screenshot with SAM plus Spark", _document_handler
+        "read_document", "Read a document screenshot against engine walls", _document_handler
     ),
     "share_card": MuseTool(
-        "share_card", "Shareable trade card caption with art", _share_tool_handler
+        "share_card", "Shareable trade card caption", _share_tool_handler
     ),
     "get_narrated_alerts": MuseTool(
         "get_narrated_alerts", "Current alerts with one-line reasons", _narrated_alerts_handler
@@ -1013,6 +1033,14 @@ TOOL_REGISTRY: dict[str, MuseTool] = {
         "run_agent_cycle",
         "Bounded agent cycle: observe deployments, Baseten Spark Open proposes a candidate pick or skip, deterministic engine validates/sizes/gates, then verify from the journal book",
         _run_agent_cycle_handler,
+    ),
+    "band_backtest": MuseTool(
+        "band_backtest",
+        "Backtest the dollar-band rule (keep a fixed dollar amount in one symbol, add or trim at percentage bands) "
+        "on long daily history: symbol, target, cash, optional trend_symbol, band_pct, trend_band_pct, start. "
+        "Optional quarterly sweep of new gains into long-term symbols: sweep_symbols, sweep_pct, sweep_floor. "
+        "No arguments reports the saved plan without fetching. Historical simulation, not advice",
+        _band_backtest_handler,
     ),
     "show_builder": MuseTool(
         "show_builder", "Preview visual-builder guardrails as matching ideas plus backtest",

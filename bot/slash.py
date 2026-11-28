@@ -54,6 +54,18 @@ def _close_args(rest: str) -> dict[str, Any]:
     return {"command": f"close {rest}".strip()}
 
 
+def _band_args(rest: str) -> dict[str, Any]:
+    parts = rest.split()
+    if not parts:
+        return {}
+    if len(parts) not in (3, 4):
+        raise ValueError("usage: /band SYMBOL TARGET CASH [TREND]")
+    args = {"symbol": parts[0], "target": parts[1], "cash": parts[2]}
+    if len(parts) == 4:
+        args["trend_symbol"] = parts[3]
+    return args
+
+
 SLASH_COMMANDS: dict[str, SlashCommand] = {
     "profile": SlashCommand("profile", "get_profile", "/profile", _no_args),
     "dashboard": SlashCommand("dashboard", "get_dashboard", "/dashboard", _no_args),
@@ -70,6 +82,7 @@ SLASH_COMMANDS: dict[str, SlashCommand] = {
     "tier": SlashCommand("tier", "get_tier_status", "/tier", _no_args),
     "share": SlashCommand("share", "share_card", "/share [index]", _share_args),
     "close": SlashCommand("close", "portfolio_command", "/close <what>", _close_args),
+    "band": SlashCommand("band", "band_backtest", "/band SYMBOL TARGET CASH [TREND]", _band_args),
     "help": SlashCommand("help", "help", "/help", _no_args),
     "commands": SlashCommand("commands", "commands", "/commands", _no_args),
     "info": SlashCommand("info", "info", "/info", _no_args),
@@ -90,8 +103,9 @@ COMMAND_DESCRIPTIONS = {
     "pnl": "show paper P&L",
     "coach": "show the trading-coach review",
     "tier": "show model tier spend and status",
-    "share": "share one trade card with art",
+    "share": "share one trade card caption",
     "close": "close positions by plain words",
+    "band": "backtest the dollar-band rule on daily history (no arguments shows the saved plan)",
     "help": "list command usages",
     "commands": "list every command with descriptions",
     "info": "explain app features",
@@ -131,11 +145,10 @@ def info_text() -> str:
             "portfolio: plain-words paper commands, closes, rolls, flatten (chat: close my losers)",
             "shock news: shocked levels plus a cited news driver (chat: shock SPY -2% why)",
             "images: chart and document screenshot readers (POST /chartread, /docread)",
-            "share: shareable card captions with art (/share)",
-            "tiers: cost-aware local/Spark/Wonder routing with day budget (/tier)",
+            "share: shareable card captions (/share)",
+            "tiers: cost-aware local/Claude routing with day budget (/tier)",
             "profile: risk questionnaire with suggested risk params (/profile)",
-            "pages: /chart, /board, /cards, /card, /demo, /dashboard over HTTP",
-            "voice: voice notes transcribed into chat commands (needs META_MODEL_API_KEY; without it POST /voice says so)",
+            "pages: /chart, /board, /cards, /card, /dashboard over HTTP",
             "sessions: scheduled live briefs with alerts and paper trades (POST /session runs one now; run_app.py --session-schedule puts it on a timer)",
         ]
     )
